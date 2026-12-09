@@ -14,13 +14,15 @@ import numpy as np
 from .forms import Box
 
 OPENCV = "opencv"
+OPENCV_ENHANCED = "opencv_enhanced"
 HYBRID = "hybrid"
 MODEL_FILES = {
     "smallomrnet": ("SmallOMRNet", "smallomrnet.onnx"),
     "yolo12n": ("YOLO12n", "checkbox_yolo12n.onnx"),
     "efficientnet": ("EfficientNet-B0", "efficientnet_b0.onnx"),
 }
-ENGINE_NAMES = {OPENCV: "OpenCV OMR", **{key: spec[0] for key, spec in MODEL_FILES.items()}, HYBRID: "교차 검증"}
+ENGINE_CHOICES = {OPENCV: "OpenCV OMR", **{key: spec[0] for key, spec in MODEL_FILES.items()}, HYBRID: "교차 검증"}
+ENGINE_NAMES = {**ENGINE_CHOICES, OPENCV_ENHANCED: "OpenCV OMR 개선판"}
 BUNDLED_MODELS = Path(__file__).resolve().parent.parent / "assets" / "models"
 
 
@@ -31,6 +33,7 @@ class EngineConfig:
     hybrid_model: str = "efficientnet"
     compare: bool = False
     model_folder: Path | None = None
+    opencv_enhanced: bool = False
 
     def path_for(self, key: str) -> Path:
         name = MODEL_FILES[key][1]

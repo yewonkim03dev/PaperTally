@@ -94,3 +94,16 @@ def checkbox_mark_mask(mask: np.ndarray, outline: np.ndarray) -> np.ndarray:
     keep = np.union1d(np.unique(anchor), np.flatnonzero(surrounds))
     # Nearby option text has no stroke connected to the checkbox.
     return np.where((labels != 0) & np.isin(labels, keep), gathered, 0).astype(np.uint8)
+
+
+def has_stroke_shape(labels: np.ndarray, component: int, bounds: np.ndarray, scale: float) -> bool:
+    left, top, width, height, area = bounds
+    if max(width, height) < max(6, 0.30 * scale) or min(width, height) < max(4, 0.12 * scale):
+        return False
+    if area < max(9, 0.22 * scale):
+        return False
+    pixels = (labels[top:top + height, left:left + width] == component).astype(np.uint8)
+    moments = cv2.moments(pixels, binaryImage=True)
+    xx, yy, xy = moments["mu20"], moments["mu02"], moments["mu11"]
+    # A crease or straight print fragment has little spread across its principal axis.
+    return xx * yy - xy * xy >= 0.018 * (xx + yy) ** 2

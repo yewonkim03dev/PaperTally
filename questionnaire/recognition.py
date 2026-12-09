@@ -9,8 +9,10 @@ from time import perf_counter
 import cv2
 import numpy as np
 
-from .checkboxes import checkbox_mark_mask, checkbox_outlines, ink_mask
-from .engines import ENGINE_NAMES, HYBRID, MODEL_FILES, OPENCV, EngineConfig, EngineError, Mark, ModelEngine, Region
+from .checkboxes import checkbox_mark_mask, checkbox_outlines, has_stroke_shape, ink_mask
+from .engines import (
+    ENGINE_NAMES, HYBRID, MODEL_FILES, OPENCV, OPENCV_ENHANCED, EngineConfig, EngineError, Mark, ModelEngine, Region,
+)
 from .forms import Field, Form
 from .handwriting import Handwriting, HandwritingError
 from .scans import Scan, ScanIssue, ScanReader, camera_page
@@ -205,10 +207,18 @@ def ink(image: np.ndarray, baseline: np.ndarray | None) -> float:
     return float(mask.mean())
 
 
-def mark_scores(image: np.ndarray, baseline: np.ndarray | None, outline: np.ndarray | None = None) -> tuple[float, float]:
-    mask = ink_mask(image, 15)
-    if baseline is not None:
-        printed = cv2.dilate(ink_mask(baseline, 11), np.ones((5, 5), np.uint8))
+@dataclass(frozen=True)
+class MarkScores:
+    compact: float
+    spanning: float
+    compact_pixels: int
+    stroke: bool
+
+
+def mark_scores(image: np.ndarray, printed: np.ndarray | None, outline: np.ndarray | None,
+                stroke_scale: float | None = None, *, contrast: int = 15) -> MarkScores:
+    mask = ink_mask(image, contrast)
+    if printed is not None:
         mask[printed != 0] = 0
     if outline is not None:
         interior = checkbox_mark_mask(mask, outline)
@@ -217,12 +227,16 @@ def mark_scores(image: np.ndarray, baseline: np.ndarray | None, outline: np.ndar
         height, width = mask.shape
         inset_x, inset_y = max(1, round(width * 0.05)), max(1, round(height * 0.05))
         interior = mask[inset_y:height - inset_y, inset_x:width - inset_x]
-    _, _, components, _ = cv2.connectedComponentsWithStats(interior, connectivity=8)
+    _, labels, components, _ = cv2.connectedComponentsWithStats(interior, connectivity=8)
     minimum_area = max(3, round(interior.size * 0.00012))
+    if stroke_scale is not None:
+        minimum_area = max(minimum_area, 7, round(stroke_scale * 0.12))
     height, width = interior.shape
     tolerance = max(1, round(min(height, width) * 0.025))
     compact_area = spanning_area = 0
-    for left, top, span_x, span_y, area in components[1:]:
+    stroke = False
+    for component, bounds in enumerate(components[1:], 1):
+        left, top, span_x, span_y, area = bounds
         if area < minimum_area:
             continue
         # A hard shadow or a printed rule can run across the entire response area.
@@ -232,21 +246,44 @@ def mark_scores(image: np.ndarray, baseline: np.ndarray | None, outline: np.ndar
             spanning_area += int(area)
         else:
             compact_area += int(area)
-    return compact_area / interior.size, spanning_area / interior.size
+            if stroke_scale is not None and not stroke:
+                stroke = has_stroke_shape(labels, component, bounds, stroke_scale)
+    return MarkScores(compact_area / interior.size, spanning_area / interior.size, compact_area, stroke)
 
 
 def choice(field: Field, image: np.ndarray, baseline: np.ndarray | None,
-           outlines: list[np.ndarray | None] | None = None) -> Answer:
-    scores = [
-        mark_scores(option.box.crop(image), option.box.crop(baseline) if baseline is not None else None,
-                    outlines[index] if outlines is not None else None)
-        for index, option in enumerate(field.options)
-    ]
-    clear = tuple(index for index, (compact, _) in enumerate(scores) if compact >= CLEAR_MARK_RATIO)
-    possible = tuple(index for index, (compact, spanning) in enumerate(scores)
-                     if max(compact, spanning) >= POSSIBLE_MARK_RATIO)
-    if any(spanning >= POSSIBLE_MARK_RATIO for _, spanning in scores):
+           outlines: list[np.ndarray | None] | None = None, *, enhanced: bool = False) -> Answer:
+    scores, faint_strokes = [], []
+    page_scale = max(12, min(image.shape) * 0.05)
+    for index, option in enumerate(field.options):
+        crop = option.box.crop(image)
+        outline = outlines[index] if outlines is not None else None
+        printed = None
+        if baseline is not None:
+            printed = cv2.dilate(ink_mask(option.box.crop(baseline), 11), np.ones((5, 5), np.uint8))
+        scale = None
+        if enhanced:
+            scale = min(cv2.boundingRect(outline)[2:]) if outline is not None else min(min(crop.shape), page_scale)
+        score = mark_scores(crop, printed, outline, scale)
+        scores.append(score)
+        faint_strokes.append(
+            enhanced and not score.stroke and score.compact < CLEAR_MARK_RATIO and score.spanning < POSSIBLE_MARK_RATIO
+            and mark_scores(crop, printed, outline, scale, contrast=8).stroke
+        )
+
+    clear = tuple(index for index, score in enumerate(scores) if score.stroke or score.compact >= CLEAR_MARK_RATIO)
+    possible = tuple(index for index, score in enumerate(scores)
+                     if score.stroke or faint_strokes[index] or max(score.compact, score.spanning) >= POSSIBLE_MARK_RATIO)
+    if any(score.spanning >= POSSIBLE_MARK_RATIO for score in scores):
         return Answer(picks=possible, pending=True, note="칸을 가로지르는 선이나 그림자가 있습니다. 원본을 확인하세요.")
+    if enhanced and field.kind == "single" and len(clear) == 1:
+        winner, = clear
+        # A clear stroke can outrank small residual marks without dismissing a second plausible stroke.
+        if scores[winner].stroke and all(
+            not faint_strokes[index] and 3 * scores[index].compact_pixels < scores[winner].compact_pixels
+            for index in possible if index != winner
+        ):
+            return Answer(picks=clear)
     if possible != clear or (field.kind == "single" and len(clear) > 1):
         return Answer(picks=possible, pending=True, note="흐린 표시 또는 중복 표시를 확인하세요.")
     return Answer(picks=clear)
@@ -302,7 +339,9 @@ def process(
 ) -> Report:
     form.validate()
     config = engine_config or EngineConfig()
-    report = Report(form, issues=list(issues), engine=config.engine, comparing=config.compare)
+    use_enhanced = config.engine == OPENCV and config.opencv_enhanced
+    active_engine = OPENCV_ENHANCED if use_enhanced else config.engine
+    report = Report(form, issues=list(issues), engine=active_engine, comparing=config.compare)
     registration = Alignment(form)
     baseline = form.reference if form.blank else None
     regions: list[Region] = []
@@ -316,9 +355,12 @@ def process(
         objective[index] = slice(start, len(regions))
 
     selected_model = config.hybrid_model if config.engine == HYBRID else config.engine
-    run_opencv = config.engine in (OPENCV, HYBRID) or config.compare
-    if objective and run_opencv:
-        report.timings[OPENCV] = EngineTiming()
+    opencv_variants = []
+    if objective and (active_engine in (OPENCV, HYBRID) or config.compare):
+        opencv_variants.append(OPENCV)
+    if objective and use_enhanced:
+        opencv_variants.append(OPENCV_ENHANCED)
+    report.timings.update((key, EngineTiming()) for key in opencv_variants)
     models: dict[str, ModelEngine] = {}
     for key in MODEL_FILES if objective else ():
         if key != selected_model and not (config.compare and config.path_for(key).is_file()):
@@ -356,14 +398,17 @@ def process(
                 else:
                     image = align(original, transform, form)
                     predictions: dict[str, dict[int, Answer]] = {}
-                    if run_opencv and objective and not stopping():
+                    for key in opencv_variants:
+                        if stopping():
+                            break
                         started = perf_counter()
-                        predictions[OPENCV] = {
-                            pos: choice(form.fields[pos], image, baseline, [region.outline for region in regions[bounds]])
+                        predictions[key] = {
+                            pos: choice(form.fields[pos], image, baseline, [region.outline for region in regions[bounds]],
+                                        enhanced=key == OPENCV_ENHANCED)
                             for pos, bounds in objective.items()
                         }
-                        report.timings[OPENCV].seconds += perf_counter() - started
-                        report.timings[OPENCV].pages += 1
+                        report.timings[key].seconds += perf_counter() - started
+                        report.timings[key].pages += 1
                     for key, model in models.items():
                         if stopping():
                             break
@@ -392,7 +437,7 @@ def process(
                         elif config.engine == HYBRID:
                             answers.append(agree(predictions[OPENCV][pos], predictions[selected_model][pos]))
                         else:
-                            answers.append(predictions[config.engine][pos])
+                            answers.append(predictions[active_engine][pos])
                     snapshots = {key: {pos: (answer.picks, answer.pending) for pos, answer in values.items()}
                                  for key, values in predictions.items()} if config.compare else {}
                     report.pages.append(PageResult(scan, answers, transform, predictions=snapshots))

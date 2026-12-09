@@ -11,16 +11,50 @@ import numpy as np
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QLineEdit, QMainWindow, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QLineEdit, QMainWindow, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from main import STYLE
+from questionnaire.engines import HYBRID, OPENCV, OPENCV_ENHANCED
 from questionnaire.forms import Box, Field, Form, FormStore, Option
 from questionnaire.theme import TEXT_COLOR, WINDOW_COLOR, apply_light_theme
 from questionnaire.window import MainWindow
 
 
 class ThemeTest(unittest.TestCase):
+    def test_opencv_enhanced_setting_is_opt_in_and_only_editable_for_opencv(self):
+        if sys.platform != "win32":
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            settings = QSettings(str(folder / "settings.ini"), QSettings.Format.IniFormat)
+            with patch("questionnaire.window.QSettings", return_value=settings):
+                window = MainWindow(FormStore(folder / "forms.sqlite3"))
+            try:
+                def edit_dialog(dialog):
+                    engine = next(combo for combo in dialog.findChildren(QComboBox) if combo.findData(OPENCV) >= 0)
+                    enhanced = next(box for box in dialog.findChildren(QCheckBox) if box.text() == "OpenCV 개선판 사용")
+                    self.assertEqual(engine.findData(OPENCV_ENHANCED), -1)
+                    self.assertTrue(enhanced.isEnabled())
+                    self.assertFalse(enhanced.isChecked())
+                    engine.setCurrentIndex(engine.findData(HYBRID))
+                    self.assertFalse(enhanced.isEnabled())
+                    engine.setCurrentIndex(engine.findData(OPENCV))
+                    self.assertTrue(enhanced.isEnabled())
+                    enhanced.click()
+                    return QDialog.DialogCode.Accepted
+
+                with patch.object(QDialog, "exec", edit_dialog):
+                    window.configure_engine()
+                self.assertTrue(window.engine_config().opencv_enhanced)
+                settings.sync()
+                self.assertTrue(QSettings(settings.fileName(), QSettings.Format.IniFormat)
+                                .value("opencv_enhanced", False, bool))
+            finally:
+                window.close()
+                app.processEvents()
+
     def test_form_selection_survives_reopening_with_the_same_database(self):
         if sys.platform != "win32":
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

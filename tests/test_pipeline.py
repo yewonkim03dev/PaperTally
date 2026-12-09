@@ -10,6 +10,7 @@ import numpy as np
 from openpyxl import load_workbook
 from PIL import Image
 
+from questionnaire.engines import EngineConfig
 from questionnaire.forms import Box, Field, Form, FormStore, Option
 from questionnaire.recognition import Answer, PageResult, Report, choice, process, summary_sections, totals
 from questionnaire.scans import Scan, file_scans, folder_scans, read_scan
@@ -80,6 +81,9 @@ class PipelineTest(unittest.TestCase):
             report = process(form, scans, issues, False, lambda: False, lambda *_: None)
             self.assertEqual([page.answers[0].picks for page in report.pages], [(0,), (2,), (), (1,)])
             self.assertFalse(any(page.pending for page in report.pages))
+            enhanced = process(form, scans, issues, False, lambda: False, lambda *_: None,
+                               engine_config=EngineConfig(opencv_enhanced=True))
+            self.assertEqual([page.answers for page in enhanced.pages], [page.answers for page in report.pages])
 
     def test_usb_metadata_is_ignored_and_nested_scan_is_read(self):
         with TemporaryDirectory() as temp:
@@ -168,6 +172,48 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(answer.picks, (1,))
         self.assertFalse(answer.pending)
 
+    def test_enhanced_detects_low_coverage_strokes_and_reviews_ambiguous_marks(self):
+        width, height = 270, 116
+        boxes = [Box(index * width, 0, width, height) for index in range(3)]
+        field = Field("문항", "single", [Option(str(index), box) for index, box in enumerate(boxes)])
+        blank = np.full((height, 3 * width), 235, np.uint8)
+        check = np.int32([(126, 58), (133, 64), (144, 49)])
+        clean = blank.copy()
+        cv2.polylines(clean, [check], False, 80, 1, cv2.LINE_AA)
+        self.assertEqual(choice(field, clean, None), Answer())
+        self.assertEqual(choice(field, clean, None, enhanced=True), Answer(picks=(0,)))
+
+        circled = blank.copy()
+        cv2.circle(circled, (384, 52), 7, 80, 1, cv2.LINE_AA)
+        self.assertEqual(choice(field, circled, None, enhanced=True), Answer(picks=(1,)))
+
+        faint = blank.copy()
+        cv2.polylines(faint, [check], False, 222, 1, cv2.LINE_AA)
+        self.assertEqual(choice(field, faint, None), Answer())
+        self.assertEqual((answer := choice(field, faint, None, enhanced=True)).picks, (0,))
+        self.assertTrue(answer.pending)
+
+        doubled = clean.copy()
+        cv2.polylines(doubled, [check + np.int32([width, 0])], False, 118, 1, cv2.LINE_AA)
+        self.assertEqual((answer := choice(field, doubled, None, enhanced=True)).picks, (0, 1))
+        self.assertTrue(answer.pending)
+        self.assertEqual(choice(Field("복수", "multi", field.options), doubled, None, enhanced=True), Answer((0, 1)))
+
+        for x in (350, 365, 380):
+            cv2.circle(blank, (x, 64), 1, 80, -1)
+        self.assertEqual(choice(field, blank, None, enhanced=True), Answer())
+
+    def test_enhanced_single_choice_can_discard_small_fragments_with_a_clear_stroke(self):
+        boxes = [Box(index * 110, 0, 110, 70) for index in range(2)]
+        field = Field("문항", "single", [Option(str(index), box) for index, box in enumerate(boxes)])
+        image = np.full((70, 220), 235, np.uint8)
+        for x in (147, 173):
+            cv2.circle(image, (x, 35), 2, 80, -1)
+        self.assertTrue(choice(field, image, None, enhanced=True).pending)
+        cv2.polylines(image, [np.int32([(42, 35), (53, 44), (71, 23)])], False, 80, 3, cv2.LINE_AA)
+        self.assertTrue(choice(field, image, None).pending)
+        self.assertEqual(choice(field, image, None, enhanced=True), Answer((0,)))
+
     def test_marks_across_cell_sizes_and_lighting(self):
         for width, height in ((26, 24), (82, 64), (270, 115), (128, 200)):
             columns = [Box(width * index, 0, width, height) for index in range(3)]
@@ -182,6 +228,7 @@ class PipelineTest(unittest.TestCase):
             for lighting in (flat, gradient, penumbra):
                 blank = np.tile(lighting.astype(np.uint8), (1, 3))
                 self.assertEqual(choice(field, blank, None), Answer())
+                self.assertEqual(choice(field, blank, None, enhanced=True), Answer())
                 for index, shape in enumerate(("ring", "check", "cross", "filled")):
                     with self.subTest(size=(width, height), shape=shape, lighting=lighting[0, 0]):
                         image = blank.copy()
@@ -202,12 +249,14 @@ class PipelineTest(unittest.TestCase):
                             cv2.line(cell, (x0 + radius, y0 - radius), (x0 - radius, y0 + radius),
                                      tone, stroke, cv2.LINE_AA)
                         self.assertEqual(choice(field, image, None), Answer(picks=(selected,)))
+                        self.assertEqual(choice(field, image, None, enhanced=True), Answer(picks=(selected,)))
 
             shadowed = np.tile(flat.astype(np.uint8), (1, 3))
             columns[1].crop(shadowed)[x / width > .34 + .31 * y / height] -= 70
             shadow_answer = choice(field, shadowed, None)
             self.assertTrue(shadow_answer.pending)
             self.assertIn("그림자", shadow_answer.note)
+            self.assertEqual(choice(field, shadowed, None, enhanced=True), shadow_answer)
 
     def test_summary_groups_matching_choice_names_and_separates_other_questions(self):
         box = Box(120, 350, 28, 31)

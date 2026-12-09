@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .camera import CameraPane
-from .engines import ENGINE_NAMES, HYBRID, MODEL_FILES, OPENCV, EngineConfig
+from .engines import ENGINE_CHOICES, ENGINE_NAMES, HYBRID, MODEL_FILES, OPENCV, EngineConfig
 from .form_transfer import FORM_SUFFIX, export_form, read_form
 from .forms import Field, Form, FormStore
 from .model_download import MODEL_DOWNLOADS, download_model
@@ -261,11 +261,12 @@ class MainWindow(QMainWindow):
         model = self.settings.value("hybrid_model", "efficientnet", str)
         folder = self.settings.value("model_folder", "", str)
         return EngineConfig(
-            engine if engine in ENGINE_NAMES else OPENCV,
+            engine if engine in ENGINE_CHOICES else OPENCV,
             self.settings.value("engine_device", "auto", str),
             model if model in MODEL_FILES else "efficientnet",
             self.settings.value("compare_engines", False, bool),
             Path(folder).expanduser() if folder else self.store.path.parent / "models",
+            opencv_enhanced=self.settings.value("opencv_enhanced", False, bool),
         )
 
     def configure_engine(self):
@@ -273,7 +274,7 @@ class MainWindow(QMainWindow):
         dialog = QDialog(self)
         dialog.setWindowTitle("객관식 판독 설정")
         engine, device, partner = QComboBox(), QComboBox(), QComboBox()
-        for key, name in ENGINE_NAMES.items():
+        for key, name in ENGINE_CHOICES.items():
             engine.addItem(name, key)
         accelerated = ("coreml", "Apple GPU · Core ML") if sys.platform == "darwin" else ("cuda", "NVIDIA CUDA")
         for key, name in (("auto", "자동 · GPU 우선"), ("cpu", "CPU"), accelerated):
@@ -285,6 +286,11 @@ class MainWindow(QMainWindow):
         partner.setCurrentIndex(partner.findData(config.hybrid_model))
         partner.setEnabled(config.engine == HYBRID)
         engine.currentIndexChanged.connect(lambda: partner.setEnabled(engine.currentData() == HYBRID))
+        enhanced = QCheckBox("OpenCV 개선판 사용")
+        enhanced.setToolTip("OpenCV OMR에서 넓은 칸의 얇은 체크와 동그라미를 획 모양까지 보고 판독합니다.")
+        enhanced.setChecked(config.opencv_enhanced)
+        enhanced.setEnabled(config.engine == OPENCV)
+        engine.currentIndexChanged.connect(lambda: enhanced.setEnabled(engine.currentData() == OPENCV))
         compare = QCheckBox("사용 가능한 엔진의 결과와 시간 비교")
         compare.setChecked(config.compare)
         folder = QLineEdit(str(config.model_folder or ""))
@@ -320,6 +326,7 @@ class MainWindow(QMainWindow):
         folder_row.addWidget(download)
         options = QFormLayout(dialog)
         options.addRow("엔진", engine)
+        options.addRow("", enhanced)
         options.addRow("교차 검증 모델", partner)
         options.addRow("AI 연산 장치", device)
         options.addRow("추가 모델 폴더", folder_row)
@@ -338,6 +345,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("engine_device", device.currentData())
         self.settings.setValue("hybrid_model", partner.currentData())
         self.settings.setValue("compare_engines", compare.isChecked())
+        self.settings.setValue("opencv_enhanced", enhanced.isChecked())
         self.settings.setValue("model_folder", folder.text().strip())
 
     def create_form_from_file(self):
