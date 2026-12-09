@@ -78,18 +78,22 @@ class Form:
         return copied, skipped
 
     def validate(self) -> None:
-        if not self.name.strip() or not self.fields:
+        if not isinstance(self.name, str) or not self.name.strip() or not self.fields:
             raise ValueError("양식 이름과 문항을 입력하세요.")
-        if any(not field.name.strip() for field in self.fields):
+        if any(not isinstance(field.name, str) or not field.name.strip() for field in self.fields):
             raise ValueError("모든 문항에 이름을 입력하세요.")
         if len({field.name.strip() for field in self.fields}) != len(self.fields):
             raise ValueError("문항 이름이 중복됩니다.")
         height, width = self.reference.shape
         for field in self.fields:
+            if field.kind not in ("single", "multi", "text"):
+                raise ValueError(f"'{field.name}'의 문항 유형을 확인하세요.")
             if not field.options:
                 raise ValueError(f"'{field.name}'의 응답 영역을 지정하세요.")
             if field.kind == "text" and len(field.options) != 1:
                 raise ValueError(f"'{field.name}'의 손글씨 영역은 하나여야 합니다.")
+            if any(not isinstance(option.name, str) for option in field.options):
+                raise ValueError(f"'{field.name}'의 선택지 이름을 확인하세요.")
             names = [option.name.strip() for option in field.options]
             if field.kind != "text" and (not all(names) or len(set(names)) != len(names)):
                 raise ValueError(f"'{field.name}'의 선택지 이름을 확인하세요.")
@@ -97,9 +101,19 @@ class Form:
                 box = option.box
                 if box is None:
                     raise ValueError(f"'{field.name}'의 '{option.name}' 응답 영역을 지정하세요.")
+                if not all(type(coordinate) is int for coordinate in (box.x, box.y, box.width, box.height)):
+                    raise ValueError(f"'{field.name}'의 응답 영역 좌표를 확인하세요.")
                 if not (0 <= box.x <= width - box.width and 0 <= box.y <= height - box.height
                         and min(box.width, box.height) >= 5):
                     raise ValueError(f"'{field.name}'의 응답 영역을 다시 지정하세요.")
+
+
+def decode_fields(data: list[dict]) -> list[Field]:
+    return [
+        Field(item["name"], item["kind"], [
+            Option(option["name"], Box(**option["box"])) for option in item["options"]
+        ]) for item in data
+    ]
 
 
 class FormStore:
@@ -129,14 +143,10 @@ class FormStore:
         reference = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
         if reference is None:
             raise ValueError("양식의 기준 이미지를 열 수 없습니다.")
-        fields = [
-            Field(item["name"], item["kind"], [
-                Option(option["name"], Box(**option["box"])) for option in item["options"]
-            ]) for item in json.loads(data)
-        ]
+        fields = decode_fields(json.loads(data))
         return Form(name, bool(blank), fields, reference, form_id)
 
-    def save(self, form: Form) -> int:
+    def save(self, form: Form, *, rename_on_duplicate: bool = False) -> int:
         form.validate()
         values = (
             form.name, int(form.blank),
@@ -146,6 +156,14 @@ class FormStore:
         try:
             with closing(sqlite3.connect(self.path)) as db, db:
                 if form.id is None:
+                    if rename_on_duplicate:
+                        db.execute("BEGIN IMMEDIATE")
+                        used_names = {name for (name,) in db.execute("SELECT name FROM forms")}
+                        name, number = form.name, 2
+                        while name in used_names:
+                            name = f"{form.name} ({number})"
+                            number += 1
+                        values = (name, *values[1:])
                     return db.execute(
                         "INSERT INTO forms (name, blank, fields, reference) VALUES (?, ?, ?, ?)", values
                     ).lastrowid

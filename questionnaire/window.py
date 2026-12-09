@@ -2,21 +2,26 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from sqlite3 import Error as DatabaseError
 from tempfile import TemporaryDirectory
 
 from PIL import UnidentifiedImageError
 from PySide6.QtCore import QSettings, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QMenu, QMessageBox, QProgressBar, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .camera import CameraPane
+from .form_transfer import FORM_SUFFIX, export_form, read_form
 from .forms import Field, Form, FormStore
 from .recognition import Report, process
 from .review import Review
 from .scans import SUFFIXES, camera_page, file_scans, folder_scans, read_scan
 from .widgets import TemplateEditor, action, label
+
+
+FORM_FILTER = f"설문 양식 (*{FORM_SUFFIX})"
 
 
 class BatchTask(QThread):
@@ -53,6 +58,11 @@ class MainWindow(QMainWindow):
         self.new_form.clicked.connect(self.create_form_from_file)
         self.edit_form = QPushButton("양식 편집")
         self.edit_form.clicked.connect(self.open_selected_form)
+        self.form_files = QPushButton("양식 파일")
+        form_menu = QMenu(self.form_files)
+        form_menu.addAction("양식 불러오기…", self.import_form)
+        self.export_form_action = form_menu.addAction("선택한 양식 내보내기…", self.export_selected_form)
+        self.form_files.setMenu(form_menu)
         self.ocr = QCheckBox("한글 손글씨 OCR 및 문장 교정")
         self.ocr.setChecked(True)
         self.ocr.setToolTip("로컬 Ollama와 qwen3-vl:4b-instruct 모델을 사용합니다.")
@@ -61,6 +71,7 @@ class MainWindow(QMainWindow):
         forms_row.addWidget(self.forms, 1)
         forms_row.addWidget(self.new_form)
         forms_row.addWidget(self.edit_form)
+        forms_row.addWidget(self.form_files)
         forms_row.addWidget(self.ocr)
 
         self.tabs = QTabWidget()
@@ -181,6 +192,8 @@ class MainWindow(QMainWindow):
         idle = self.task is None
         form_available = self.forms.currentData() is not None
         self.edit_form.setEnabled(idle and form_available)
+        self.form_files.setEnabled(idle)
+        self.export_form_action.setEnabled(idle and form_available)
         self.usb_start.setEnabled(idle and form_available and bool(self.folder.text().strip()))
         captured = bool(self.camera.scans) and not self.camera.capturing
         self.camera_start.setEnabled(idle and captured and form_available)
@@ -229,6 +242,37 @@ class MainWindow(QMainWindow):
         form = self.selected_form()
         if form is not None:
             self.edit_template(form)
+
+    def import_form(self):
+        path, _ = QFileDialog.getOpenFileName(self, "양식 불러오기", "", FORM_FILTER)
+        if not path:
+            return
+        try:
+            form = read_form(Path(path))
+            saved_id = self.store.save(form, rename_on_duplicate=True)
+        except (OSError, ValueError, DatabaseError) as error:
+            QMessageBox.warning(self, "양식 불러오기", str(error))
+            return
+        self.reload_forms(saved_id)
+        self.task_label.setText(f"양식을 불러왔습니다.  ·  {self.forms.currentText()}")
+
+    def export_selected_form(self):
+        form = self.selected_form()
+        if form is None:
+            return
+        dialog = QFileDialog(self, "양식 내보내기", "", FORM_FILTER)
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix(FORM_SUFFIX.lstrip("."))
+        dialog.selectFile(f"설문 양식{FORM_SUFFIX}")
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        path = Path(dialog.selectedFiles()[0])
+        try:
+            export_form(path, form)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "양식 내보내기", str(error))
+            return
+        self.task_label.setText(f"양식을 내보냈습니다.  ·  {path.name}")
 
     def edit_template(self, form: Form):
         editor = TemplateEditor(form, self.store, self)
