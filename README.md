@@ -42,3 +42,16 @@ scripts\build_windows.bat
 ```
 
 설치 파일은 `release\QuestionnaireTabulatorSetup-x64.exe`입니다. 로컬 테스트는 `python -m unittest discover -s tests -v`로 실행합니다.
+
+## Windows 배포
+
+배포할 변경을 `main`에 커밋한 상태에서 배포 표식을 포함한 커밋을 푸시하세요.
+
+```bash
+git commit --allow-empty -m "[new_version_distribution] Windows 배포"
+git push origin main
+```
+
+GitHub Actions가 Windows 설치 파일을 빌드하고, 설치 후 실행 검증을 통과하면 [GitHub Releases](https://github.com/yewonkim03dev/Questionnaire-Tabulator/releases)에 `QuestionnaireTabulatorSetup-x64.exe`를 올립니다. 릴리스 태그는 [설치 스크립트](installer/QuestionnaireTabulator.iss)의 `MyAppVersion`에서 가져옵니다. 다음 버전을 배포할 때는 이 값을 올려 커밋하세요.
+
+`[distribution_test]`가 들어간 커밋은 빌드, 설치 실행 검증, 배포할 파일과 버전 확인까지 실행합니다. 일반 푸시는 Windows 빌드와 Actions 산출물 업로드까지 실행합니다.

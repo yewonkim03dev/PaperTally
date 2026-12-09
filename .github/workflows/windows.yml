@@ -66,3 +66,40 @@ jobs:
           path: release/QuestionnaireTabulatorSetup-x64.exe
           archive: false
           if-no-files-found: error
+
+  distribution:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      (contains(join(github.event.commits.*.message, ' '), '[new_version_distribution]') ||
+       contains(join(github.event.commits.*.message, ' '), '[distribution_test]'))
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: questionnaire-windows-distribution
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: QuestionnaireTabulatorSetup-x64.exe
+          path: release
+      - name: Validate the release version and installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/windows_release.py
+      - name: Publish the installer to GitHub Releases
+        if: contains(join(github.event.commits.*.message, ' '), '[new_version_distribution]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/windows_release.py --publish
+      - name: Report a successful distribution test
+        if: ${{ !contains(join(github.event.commits.*.message, ' '), '[new_version_distribution]') }}
+        run: echo 'Distribution test passed. No release was published.' >> "$GITHUB_STEP_SUMMARY"
