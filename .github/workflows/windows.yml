@@ -75,26 +75,8 @@ jobs:
           if ($actualPath -ne $expectedPath) {
             throw "The desktop shortcut target is '$actualPath', expected '$expectedPath'."
           }
-          Add-Type -AssemblyName System.Drawing
-          $iconPath = (Resolve-Path -LiteralPath 'assets\questionnaire.ico').ProviderPath
-          foreach ($exe in @($actualPath, (Resolve-Path -LiteralPath 'release\QuestionnaireTabulatorSetup-x64.exe').ProviderPath)) {
-            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
-            $expectedIcon = [System.Drawing.Icon]::new($iconPath, $icon.Size)
-            $bitmap = $icon.ToBitmap()
-            $expectedBitmap = $expectedIcon.ToBitmap()
-            try {
-              $x = [int]($bitmap.Width / 2)
-              $y = [int]($bitmap.Height / 8)
-              if ($bitmap.GetPixel($x, $y).ToArgb() -ne $expectedBitmap.GetPixel($x, $y).ToArgb()) {
-                throw "The executable icon does not match the questionnaire icon: '$exe'."
-              }
-            } finally {
-              $bitmap.Dispose()
-              $expectedBitmap.Dispose()
-              $icon.Dispose()
-              $expectedIcon.Dispose()
-            }
-          }
+          .\.venv-build\Scripts\python.exe scripts\verify_windows_icons.py $actualPath 'release\QuestionnaireTabulatorSetup-x64.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:QT_QPA_PLATFORM = 'offscreen'
           $app = Start-Process -FilePath $actualPath -ArgumentList '--smoke-test' -Wait -PassThru
           if ($app.ExitCode -ne 0) { exit $app.ExitCode }
