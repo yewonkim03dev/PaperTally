@@ -14,6 +14,7 @@ if not exist ".venv-build\Scripts\python.exe" (
 ".venv-build\Scripts\python.exe" -m pip install -r requirements.txt "PyInstaller>=6.16,<7" || goto :failed
 ".venv-build\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onedir --windowed --noupx ^
     --name QuestionnaireTabulator --collect-all pypdfium2_raw ^
+    --collect-binaries onnxruntime --collect-data onnxruntime --collect-data certifi ^
     --icon "assets\questionnaire.ico" --add-data "assets:assets" main.py || goto :failed
 if not exist "release" mkdir "release"
 "%INNO_SETUP_ISCC%" "installer\QuestionnaireTabulator.iss" || goto :failed

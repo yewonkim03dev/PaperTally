@@ -1,20 +1,26 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field
 from itertools import groupby
+from time import perf_counter
 
 import cv2
 import numpy as np
 
 from .checkboxes import checkbox_mark_mask, checkbox_outlines, ink_mask
+from .engines import ENGINE_NAMES, HYBRID, MODEL_FILES, OPENCV, EngineConfig, EngineError, Mark, ModelEngine, Region
 from .forms import Field, Form
 from .handwriting import Handwriting, HandwritingError
-from .scans import Scan, ScanIssue, camera_page, read_scan
+from .scans import Scan, ScanIssue, ScanReader, camera_page
 
 POSSIBLE_MARK_RATIO = 0.003
 CLEAR_MARK_RATIO = 0.008
 SUMMARY_STATUS_HEADERS = ("유효 응답", "무응답", "검토 필요")
+COMPARISON_HEADERS = (
+    "판독 엔진", "장치", "판독 쪽", "자동 판독", "검토 필요", "OpenCV와 응답 차이", "수동 확인과 일치", "판독 시간(초)",
+)
 
 
 @dataclass
@@ -33,6 +39,7 @@ class PageResult:
     answers: list[Answer]
     transform: np.ndarray | None = None
     issue: str = ""
+    predictions: dict[str, dict[int, tuple[tuple[int, ...], bool]]] = field(default_factory=dict)
 
     @property
     def pending(self) -> bool:
@@ -45,6 +52,16 @@ class Report:
     pages: list[PageResult] = field(default_factory=list)
     issues: list[ScanIssue] = field(default_factory=list)
     cancelled: bool = False
+    engine: str = OPENCV
+    comparing: bool = False
+    timings: dict[str, EngineTiming] = field(default_factory=dict)
+
+
+@dataclass
+class EngineTiming:
+    device: str = "CPU"
+    seconds: float = 0.0
+    pages: int = 0
 
 
 class Alignment:
@@ -234,6 +251,24 @@ def choice(field: Field, image: np.ndarray, baseline: np.ndarray | None,
     return Answer(picks=clear)
 
 
+def model_choice(field: Field, marks: list[Mark]) -> Answer:
+    picks = tuple(index for index, mark in enumerate(marks) if mark == Mark.FILLED)
+    if Mark.MISSING in marks:
+        return Answer(picks=picks, pending=True, note="모델이 판독하지 못한 선택지 영역이 있습니다.")
+    if Mark.UNCERTAIN in marks or (field.kind == "single" and len(picks) > 1):
+        return Answer(picks=picks, pending=True, note="모델의 불확실한 표시 또는 중복 표시를 확인하세요.")
+    return Answer(picks=picks)
+
+
+def agree(omr: Answer, model: Answer) -> Answer:
+    if omr.picks != model.picks:
+        picks = tuple(sorted(set(omr.picks) | set(model.picks)))
+        return Answer(picks=picks, pending=True, note="OpenCV와 AI의 자동 판독이 다릅니다.")
+    if model.pending or omr.pending:
+        return Answer(picks=omr.picks, pending=True, note=model.note or omr.note)
+    return Answer(picks=omr.picks)
+
+
 def text_answer(
     field: Field, image: np.ndarray, baseline: np.ndarray | None,
     writer: Handwriting | None, unavailable: str, stopping: Callable[[], bool],
@@ -262,16 +297,40 @@ def process(
     form: Form, scans: list[Scan], issues: list[ScanIssue], use_ocr: bool,
     stopping: Callable[[], bool], progress: Callable[[str, int, int], None],
     writer: Handwriting | None = None,
+    engine_config: EngineConfig | None = None,
 ) -> Report:
     form.validate()
-    report = Report(form, issues=list(issues))
+    config = engine_config or EngineConfig()
+    report = Report(form, issues=list(issues), engine=config.engine, comparing=config.compare)
     registration = Alignment(form)
     baseline = form.reference if form.blank else None
-    printed_checkboxes = [
-        checkbox_outlines([option.box.crop(form.reference) for option in item.options])
-        if item.kind != "text" else None
-        for item in form.fields
-    ]
+    regions: list[Region] = []
+    objective: dict[int, slice] = {}
+    for index, item in enumerate(form.fields):
+        if item.kind == "text":
+            continue
+        start = len(regions)
+        outlines = checkbox_outlines([option.box.crop(form.reference) for option in item.options])
+        regions.extend(Region(option.box, outline) for option, outline in zip(item.options, outlines))
+        objective[index] = slice(start, len(regions))
+
+    selected_model = config.hybrid_model if config.engine == HYBRID else config.engine
+    run_opencv = config.engine in (OPENCV, HYBRID) or config.compare
+    if objective and run_opencv:
+        report.timings[OPENCV] = EngineTiming()
+    models: dict[str, ModelEngine] = {}
+    for key in MODEL_FILES if objective else ():
+        if key != selected_model and not (config.compare and config.path_for(key).is_file()):
+            continue
+        try:
+            models[key] = ModelEngine(key, config)
+        except EngineError as error:
+            if key == selected_model:
+                raise ValueError(f"{ENGINE_NAMES[key]} · {error}") from error
+            report.issues.append(ScanIssue(ENGINE_NAMES[key], str(error)))
+        else:
+            report.timings[key] = EngineTiming(models[key].device)
+    failed_models = set()
     unavailable = "손글씨를 직접 입력하세요."
     if use_ocr and any(item.kind == "text" for item in form.fields):
         writer = writer or Handwriting()
@@ -282,37 +341,90 @@ def process(
     else:
         writer = None
 
-    for index, scan in enumerate(scans):
-        if stopping():
-            break
-        progress(scan.title, index, len(scans))
-        transform = None
-        try:
-            original = read_scan(scan)
-            transform = registration.find(original, scan.camera)
-            if transform is None:
-                issue = "양식에 맞춰 정렬할 수 없습니다. 원본을 보고 응답을 확인하세요."
-            else:
-                image = align(original, transform, form)
-                answers = []
-                for item, outlines in zip(form.fields, printed_checkboxes):
-                    if stopping():
-                        answers.extend(Answer(pending=True, note="작업이 중지되었습니다.")
-                                       for _ in form.fields[len(answers):])
-                        break
-                    if item.kind == "text":
-                        answers.append(text_answer(item, image, baseline, writer, unavailable, stopping))
-                    else:
-                        answers.append(choice(item, image, baseline, outlines))
-                report.pages.append(PageResult(scan, answers, transform))
-                continue
-        except (OSError, ValueError, RuntimeError, cv2.error) as error:
-            issue = f"페이지 처리 실패 ({error})"
-        report.pages.append(PageResult(
-            scan, [Answer(pending=True, note=issue) for _ in form.fields], transform, issue,
-        ))
+    with closing(ScanReader()) as reader:
+        for index, scan in enumerate(scans):
+            if stopping():
+                break
+            progress(scan.title, index, len(scans))
+            transform = None
+            try:
+                original = reader.read(scan)
+                transform = registration.find(original, scan.camera)
+                if transform is None:
+                    issue = "양식에 맞춰 정렬할 수 없습니다. 원본을 보고 응답을 확인하세요."
+                else:
+                    image = align(original, transform, form)
+                    predictions: dict[str, dict[int, Answer]] = {}
+                    if run_opencv and objective and not stopping():
+                        started = perf_counter()
+                        predictions[OPENCV] = {
+                            pos: choice(form.fields[pos], image, baseline, [region.outline for region in regions[bounds]])
+                            for pos, bounds in objective.items()
+                        }
+                        report.timings[OPENCV].seconds += perf_counter() - started
+                        report.timings[OPENCV].pages += 1
+                    for key, model in models.items():
+                        if stopping():
+                            break
+                        started = perf_counter()
+                        try:
+                            marks = model.marks(image, regions, stopping)
+                        except EngineError as error:
+                            if key not in failed_models:
+                                report.issues.append(ScanIssue(ENGINE_NAMES[key], str(error)))
+                                failed_models.add(key)
+                            marks = [Mark.MISSING] * len(regions)
+                        predictions[key] = {pos: model_choice(form.fields[pos], marks[bounds])
+                                            for pos, bounds in objective.items()}
+                        timing = report.timings[key]
+                        timing.device = model.device
+                        timing.seconds += perf_counter() - started
+                        timing.pages += 1
+                    answers = []
+                    for pos, item in enumerate(form.fields):
+                        if stopping():
+                            answers.extend(Answer(pending=True, note="작업이 중지되었습니다.")
+                                           for _ in form.fields[len(answers):])
+                            break
+                        if item.kind == "text":
+                            answers.append(text_answer(item, image, baseline, writer, unavailable, stopping))
+                        elif config.engine == HYBRID:
+                            answers.append(agree(predictions[OPENCV][pos], predictions[selected_model][pos]))
+                        else:
+                            answers.append(predictions[config.engine][pos])
+                    snapshots = {key: {pos: (answer.picks, answer.pending) for pos, answer in values.items()}
+                                 for key, values in predictions.items()} if config.compare else {}
+                    report.pages.append(PageResult(scan, answers, transform, predictions=snapshots))
+                    continue
+            except (OSError, ValueError, RuntimeError, cv2.error) as error:
+                issue = f"페이지 처리 실패 ({error})"
+            report.pages.append(PageResult(
+                scan, [Answer(pending=True, note=issue) for _ in form.fields], transform, issue,
+            ))
     report.cancelled = stopping() or len(report.pages) < len(scans)
     return report
+
+
+def comparison_rows(report: Report) -> list[list[str | int]]:
+    rows = []
+    for key, timing in report.timings.items():
+        automatic = pending = disagreements = confirmed = correct = 0
+        for page in report.pages:
+            omr = page.predictions.get(OPENCV, {})
+            for pos, (picks, review) in page.predictions.get(key, {}).items():
+                pending += review
+                automatic += not review
+                if key != OPENCV and pos in omr:
+                    disagreements += picks != omr[pos][0]
+                answer = page.answers[pos]
+                if answer.note == "수동 확인":
+                    confirmed += 1
+                    correct += not review and picks == answer.picks
+        rows.append([ENGINE_NAMES[key], timing.device, timing.pages, automatic, pending,
+                     "—" if key == OPENCV else disagreements,
+                     f"{correct}/{confirmed} ({correct / confirmed:.1%})" if confirmed else "—",
+                     f"{timing.seconds:.2f}"])
+    return rows
 
 
 def totals(report: Report, index: int) -> tuple[list[int], int, int, int]:

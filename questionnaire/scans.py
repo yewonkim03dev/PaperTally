@@ -118,10 +118,8 @@ def grayscale(image: Image.Image) -> np.ndarray:
 
 def read_scan(scan: Scan) -> np.ndarray:
     if scan.format == "PDF":
-        with pdfium.PdfDocument(scan.path) as doc, closing(doc[scan.page]) as page:
-            scale = min(300 / 72, MAX_SIDE / max(page.get_size()))
-            with closing(page.render(scale=scale, grayscale=True)) as bitmap:
-                return grayscale(bitmap.to_pil())
+        with closing(ScanReader()) as reader:
+            return reader.read(scan)
     try:
         kind = "JPEG" if scan.format == "MPO" else scan.format
         formats = (kind,) if kind else IMAGE_FORMATS
@@ -130,6 +128,32 @@ def read_scan(scan: Scan) -> np.ndarray:
             return grayscale(image)
     except Image.DecompressionBombError as error:
         raise ValueError("이미지 크기가 너무 커서 읽을 수 없습니다.") from error
+
+
+class ScanReader:
+    """Reuse one open PDF during consecutive pages and release it at the next file."""
+
+    def __init__(self):
+        self.path = None
+        self.pdf = None
+
+    def close(self):
+        if self.pdf is not None:
+            self.pdf.close()
+        self.path = self.pdf = None
+
+    def read(self, scan: Scan) -> np.ndarray:
+        if scan.format != "PDF":
+            self.close()
+            return read_scan(scan)
+        if self.path != scan.path:
+            self.close()
+            self.pdf = pdfium.PdfDocument(scan.path)
+            self.path = scan.path
+        with closing(self.pdf[scan.page]) as page:
+            scale = min(300 / 72, MAX_SIDE / max(page.get_size()))
+            with closing(page.render(scale=scale, grayscale=True)) as bitmap:
+                return grayscale(bitmap.to_pil())
 
 
 def encode_png(image: np.ndarray) -> bytes:

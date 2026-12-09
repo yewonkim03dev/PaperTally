@@ -5,12 +5,14 @@ from pathlib import Path
 from sqlite3 import Error as DatabaseError
 from tempfile import TemporaryDirectory
 
+import numpy as np
 from PIL import Image
 from PySide6.QtCore import QStandardPaths
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from questionnaire.forms import FormStore
+from questionnaire.engines import EngineConfig, ModelEngine, Region
+from questionnaire.forms import Box, FormStore
 from questionnaire.scans import file_scans, read_scan
 from questionnaire.theme import apply_light_theme
 from questionnaire.window import MainWindow
@@ -58,6 +60,11 @@ def main() -> int:
                 scan, = file_scans(path)
                 if read_scan(scan).shape != (96, 96):
                     return 1
+            classifier = ModelEngine("efficientnet", EngineConfig(device="cpu"))
+            sample = np.full((36, 36), 255, np.uint8)
+            region = Region(Box(0, 0, 36, 36), np.int32([(8, 8), (27, 8), (27, 27), (8, 27)]))
+            if len(classifier.marks(sample, [region], lambda: False)) != 1:
+                return 1
             window = MainWindow(FormStore(root / "forms.sqlite3"))
             if window.windowIcon().pixmap(16, 16).isNull():
                 return 1

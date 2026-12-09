@@ -4,7 +4,7 @@ USB 스캔본이나 웹캠 사진을 Windows에서 집계하는 데스크톱 앱
 
 ## Windows에서 실행
 
-[Windows 빌드](https://github.com/yewonkim03dev/Questionnaire-Tabulator/actions/workflows/windows.yml)의 성공한 실행에서 **QuestionnaireTabulatorSetup-x64.exe**를 받아 실행하세요. 설치 중 **바탕화면에 바로가기 만들기**를 선택할 수 있습니다. 설치 후 시작 메뉴에서 **설문지 집계**를 열 수 있습니다.
+[SurveyFlow 릴리즈](https://github.com/yewonkim03dev/SurveyFlow/releases)의 **QuestionnaireTabulatorSetup-x64.exe**를 받아 실행하세요. 설치 중 **바탕화면에 바로가기 만들기**를 선택할 수 있습니다. 설치 후 시작 메뉴에서 **설문지 집계**를 열 수 있습니다.
 
 ### 양식 등록
 
@@ -29,6 +29,16 @@ USB 스캔본이나 웹캠 사진을 Windows에서 집계하는 데스크톱 앱
 - **검토 및 집계**에서 검토 대상으로 표시된 응답을 확인한 뒤 **엑셀 저장**을 누르세요. 앱의 객관식 집계와 엑셀 첫 시트는 같은 선택지를 사용하는 문항을 한 표에 모읍니다. 엑셀에는 선택지별 상세 집계와 비율, 페이지별 응답, 처리 기록도 들어갑니다. 검토 대상 응답은 확정할 때까지 객관식 건수와 유효 응답 비율에서 제외됩니다. 확인한 결과는 앱을 닫기 전에 엑셀로 저장하세요.
 
 한 번에 같은 양식의 폴더 또는 촬영분을 처리합니다. 페이지 레이아웃이 다른 설문지는 페이지별 양식을 등록하세요. USB 원본은 읽기만 하므로 검토 중에는 USB를 연결해 두세요. 수기로 작성된 기준 이미지를 저장하면 필기가 있는 기준 이미지 사본도 로컬 양식 DB에 포함됩니다.
+
+### 객관식 판독 엔진
+
+- **OpenCV OMR**이 기본값입니다. 기존 객관식과 표 안의 체크나 동그라미를 판독합니다.
+- **EfficientNet-B0**와 ONNX Runtime은 설치 파일에 포함됩니다. **판독 설정**에서 지정합니다. SmallOMRNet과 YOLO12n은 **모델 다운로드**로 받거나 USB에 있는 `.onnx` 파일의 폴더를 지정합니다. 파일 이름은 각각 `smallomrnet.onnx` 또는 `omr_model.onnx`, `checkbox_yolo12n.onnx`입니다. 다운로드 파일은 지정 폴더에 저장하고 다음 집계부터 오프라인으로 사용합니다.
+- **교차 검증**은 OpenCV와 선택한 AI 모델의 결과가 모두 확실하고 일치할 때 집계합니다. AI가 목표 체크박스를 찾지 못했거나 두 판독이 다르면 페이지 검토에 표시합니다. 인쇄된 체크박스가 없는 표는 OpenCV로 처리할 수 있습니다.
+- **사용 가능한 엔진의 결과와 시간 비교**를 켜면 엔진별 판독 시간과 차이를 보여 줍니다. 수동으로 확정한 문항의 응답을 기준으로 일치율을 계산합니다. 각 엔진을 실제 설문지에 비교하기 전에는 OpenCV가 기본값입니다.
+- Windows에서 **자동** 또는 **NVIDIA CUDA**를 선택하면 호환되는 NVIDIA 드라이버, CUDA 12.8 이상 12.x, cuDNN 9.x가 준비된 경우 GPU를 사용합니다. CUDA를 초기화할 수 없으면 CPU에서 계속 처리합니다. 설치 파일에는 ONNX Runtime의 CUDA 실행 옵션이 포함되며 CUDA와 cuDNN 라이브러리는 PC에 별도로 준비합니다. [ONNX Runtime CUDA 요구사항](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements)
+
+집계에 고정된 장수 제한은 없습니다. PDF는 한 페이지씩 읽고, 엑셀의 상세 응답은 시트당 한도에 도달하면 이어지는 시트에 기록합니다. 모델 비교는 한 번의 집계에서 여러 판독을 실행하므로 개별 엔진으로 처리할 때보다 오래 걸립니다.
 
 ### 한글 손글씨 OCR 및 문장 교정
 
@@ -61,7 +71,7 @@ git commit --allow-empty -m "[new_version_distribution] Windows 배포"
 git push origin main
 ```
 
-GitHub Actions가 Windows 설치 파일을 빌드하고, 설치 후 실행 검증을 통과하면 [GitHub Releases](https://github.com/yewonkim03dev/Questionnaire-Tabulator/releases)에 `QuestionnaireTabulatorSetup-x64.exe`를 올립니다. 릴리스 태그는 [설치 스크립트](installer/QuestionnaireTabulator.iss)의 `MyAppVersion`에서 가져옵니다. 다음 버전을 배포할 때는 이 값을 올려 커밋하세요.
+GitHub Actions가 Windows 설치 파일을 빌드하고, 설치 후 실행 검증을 통과하면 [GitHub Releases](https://github.com/yewonkim03dev/SurveyFlow/releases)에 `QuestionnaireTabulatorSetup-x64.exe`를 올립니다. 릴리스 태그는 [설치 스크립트](installer/QuestionnaireTabulator.iss)의 `MyAppVersion`에서 가져옵니다. 다음 버전을 배포할 때는 이 값을 올려 커밋하세요.
 
 `[distribution_test]`가 들어간 커밋은 빌드, 설치 실행 검증, 배포할 파일과 버전 확인까지 실행합니다. 일반 푸시는 Windows 빌드와 Actions 산출물 업로드까지 실행합니다.
 

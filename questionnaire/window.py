@@ -8,13 +8,15 @@ from tempfile import TemporaryDirectory
 from PIL import UnidentifiedImageError
 from PySide6.QtCore import QSettings, QThread, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit, QMainWindow,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLineEdit, QMainWindow,
     QMenu, QMessageBox, QProgressBar, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .camera import CameraPane
+from .engines import ENGINE_NAMES, HYBRID, MODEL_FILES, OPENCV, EngineConfig
 from .form_transfer import FORM_SUFFIX, export_form, read_form
 from .forms import Field, Form, FormStore
+from .model_download import MODEL_DOWNLOADS, download_model
 from .recognition import Report, process
 from .review import Review
 from .scans import SUFFIXES, camera_page, file_scans, folder_scans, read_scan
@@ -38,6 +40,40 @@ class BatchTask(QThread):
             self.report = self.operation(self.isInterruptionRequested, self.progress.emit)
         except Exception as error:
             self.error = str(error)
+
+
+class DownloadProgress(QDialog):
+    def __init__(self, key, folder, parent):
+        super().__init__(parent)
+        self.setWindowTitle("모델 다운로드")
+        self.status = label(f"{ENGINE_NAMES[key]} · Hugging Face", "muted")
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.cancel = QPushButton("취소")
+        self.cancel.clicked.connect(self.reject)
+        body = QVBoxLayout(self)
+        body.addWidget(self.status)
+        body.addWidget(self.progress)
+        body.addWidget(self.cancel)
+        self.task = BatchTask(lambda stopping, progress: download_model(key, folder, stopping, progress), self)
+        self.task.progress.connect(self.show_progress)
+        self.task.finished.connect(self.accept)
+
+    def show_progress(self, _title: str, downloaded: int, total: int):
+        self.progress.setRange(0, total)
+        self.progress.setValue(downloaded)
+
+    def reject(self):
+        if self.task.isRunning():
+            self.task.requestInterruption()
+            self.cancel.setEnabled(False)
+            self.status.setText("다운로드를 취소하는 중입니다.")
+        else:
+            super().reject()
+
+    def exec(self):
+        self.task.start()
+        return super().exec()
 
 
 class MainWindow(QMainWindow):
@@ -65,6 +101,8 @@ class MainWindow(QMainWindow):
         form_menu.addSeparator()
         self.delete_form_action = form_menu.addAction("선택한 양식 삭제…", self.delete_selected_form)
         self.form_management.setMenu(form_menu)
+        self.engine_settings = QPushButton("판독 설정")
+        self.engine_settings.clicked.connect(self.configure_engine)
         self.ocr = QCheckBox("한글 손글씨 OCR 및 문장 교정")
         self.ocr.setChecked(True)
         self.ocr.setToolTip("로컬 Ollama와 qwen3-vl:4b-instruct 모델을 사용합니다.")
@@ -74,6 +112,7 @@ class MainWindow(QMainWindow):
         forms_row.addWidget(self.new_form)
         forms_row.addWidget(self.edit_form)
         forms_row.addWidget(self.form_management)
+        forms_row.addWidget(self.engine_settings)
         forms_row.addWidget(self.ocr)
 
         self.tabs = QTabWidget()
@@ -195,6 +234,7 @@ class MainWindow(QMainWindow):
         form_available = self.forms.currentData() is not None
         self.edit_form.setEnabled(idle and form_available)
         self.form_management.setEnabled(idle)
+        self.engine_settings.setEnabled(idle)
         self.export_form_action.setEnabled(idle and form_available)
         self.delete_form_action.setEnabled(idle and form_available)
         self.usb_start.setEnabled(idle and form_available and bool(self.folder.text().strip()))
@@ -209,6 +249,89 @@ class MainWindow(QMainWindow):
         chosen = QFileDialog.getExistingDirectory(self, "USB 또는 스캔 폴더 선택", starting)
         if chosen:
             self.folder.setText(chosen)
+
+    def engine_config(self) -> EngineConfig:
+        engine = self.settings.value("engine", OPENCV, str)
+        model = self.settings.value("hybrid_model", "efficientnet", str)
+        folder = self.settings.value("model_folder", "", str)
+        return EngineConfig(
+            engine if engine in ENGINE_NAMES else OPENCV,
+            self.settings.value("engine_device", "auto", str),
+            model if model in MODEL_FILES else "efficientnet",
+            self.settings.value("compare_engines", False, bool),
+            Path(folder).expanduser() if folder else self.store.path.parent / "models",
+        )
+
+    def configure_engine(self):
+        config = self.engine_config()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("객관식 판독 설정")
+        engine, device, partner = QComboBox(), QComboBox(), QComboBox()
+        for key, name in ENGINE_NAMES.items():
+            engine.addItem(name, key)
+        for key, name in (("auto", "자동 · CUDA 우선"), ("cpu", "CPU"), ("cuda", "NVIDIA CUDA · 사용 불가 시 CPU")):
+            device.addItem(name, key)
+        for key, (name, _) in MODEL_FILES.items():
+            partner.addItem(name, key)
+        engine.setCurrentIndex(engine.findData(config.engine))
+        device.setCurrentIndex(max(0, device.findData(config.device)))
+        partner.setCurrentIndex(partner.findData(config.hybrid_model))
+        partner.setEnabled(config.engine == HYBRID)
+        engine.currentIndexChanged.connect(lambda: partner.setEnabled(engine.currentData() == HYBRID))
+        compare = QCheckBox("사용 가능한 엔진의 결과와 시간 비교")
+        compare.setChecked(config.compare)
+        folder = QLineEdit(str(config.model_folder or ""))
+        folder.setPlaceholderText("추가 ONNX 모델이 있는 폴더")
+        browse = QPushButton("폴더 선택")
+        download = QPushButton("모델 다운로드")
+        download_menu = QMenu(download)
+        download.setMenu(download_menu)
+
+        def fetch_model(key: str):
+            destination = Path(folder.text().strip()).expanduser() if folder.text().strip() else self.store.path.parent / "models"
+            progress = DownloadProgress(key, destination, dialog)
+            progress.exec()
+            if progress.task.error:
+                QMessageBox.warning(dialog, "모델 다운로드", progress.task.error)
+            elif progress.task.report is not None:
+                folder.setText(str(destination))
+                QMessageBox.information(dialog, "모델 다운로드", f"{progress.task.report.name} 모델을 저장했습니다.")
+            progress.deleteLater()
+
+        for key in MODEL_DOWNLOADS:
+            download_menu.addAction(ENGINE_NAMES[key], lambda checked=False, model=key: fetch_model(model))
+
+        def select_models():
+            chosen = QFileDialog.getExistingDirectory(dialog, "모델 폴더 선택", folder.text())
+            if chosen:
+                folder.setText(chosen)
+
+        browse.clicked.connect(select_models)
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(folder, 1)
+        folder_row.addWidget(browse)
+        folder_row.addWidget(download)
+        options = QFormLayout(dialog)
+        options.addRow("엔진", engine)
+        options.addRow("교차 검증 모델", partner)
+        options.addRow("AI 연산 장치", device)
+        options.addRow("추가 모델 폴더", folder_row)
+        options.addRow(label("SmallOMRNet은 omr_model.onnx, YOLO12n은 checkbox_yolo12n.onnx 파일을 사용합니다.", "muted"))
+        options.addRow(compare)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText("저장")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        options.addRow(buttons)
+        dialog.resize(520, dialog.sizeHint().height())
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.settings.setValue("engine", engine.currentData())
+        self.settings.setValue("engine_device", device.currentData())
+        self.settings.setValue("hybrid_model", partner.currentData())
+        self.settings.setValue("compare_engines", compare.isChecked())
+        self.settings.setValue("model_folder", folder.text().strip())
 
     def create_form_from_file(self):
         suffixes = " ".join(f"*{ext}" for ext in sorted(SUFFIXES))
@@ -337,6 +460,7 @@ class MainWindow(QMainWindow):
             return
         folder = Path(self.folder.text().strip().strip('"')).expanduser()
         use_ocr = self.ocr.isChecked()
+        config = self.engine_config()
 
         def run(stopping, progress):
             scans, issues = folder_scans(folder, stopping)
@@ -344,7 +468,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("폴더에 지원되는 스캔 파일이 없습니다.")
             if stopping():
                 return Report(form, issues=issues, cancelled=True)
-            return process(form, scans, issues, use_ocr, stopping, progress)
+            return process(form, scans, issues, use_ocr, stopping, progress, engine_config=config)
 
         self.settings.setValue("last_folder", str(folder))
         self.start_task(run, "USB에서 스캔 파일을 찾고 있습니다.")
@@ -357,7 +481,8 @@ class MainWindow(QMainWindow):
             return
         self.camera.stop_camera()
         scans, use_ocr = list(self.camera.scans), self.ocr.isChecked()
-        self.start_task(lambda stopping, progress: process(form, scans, [], use_ocr, stopping, progress),
+        config = self.engine_config()
+        self.start_task(lambda stopping, progress: process(form, scans, [], use_ocr, stopping, progress, engine_config=config),
                         "촬영한 설문지를 처리하고 있습니다.")
 
     def start_task(self, operation, status):

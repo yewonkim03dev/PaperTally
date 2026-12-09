@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (
 )
 
 from .forms import Field
-from .recognition import SUMMARY_STATUS_HEADERS, Report, align, summary_sections
+from .engines import ENGINE_NAMES
+from .recognition import COMPARISON_HEADERS, SUMMARY_STATUS_HEADERS, Report, align, comparison_rows, summary_sections
 from .scans import read_scan
 from .widgets import Canvas, action, label
 from .workbook import export
@@ -74,6 +75,7 @@ class Review(QWidget):
         super().__init__()
         self.report: Report | None = None
         self.dirty = False
+        self.summary_stale = False
         self.status = label("USB 스캔본 또는 웹캠 모드에서 집계를 실행하세요.", "muted")
         self.pages = QListWidget()
         self.pages.setMinimumWidth(205)
@@ -129,6 +131,13 @@ class Review(QWidget):
         self.views.addTab(split, "페이지 검토")
         self.views.addTab(self.summary, "객관식 집계")
         self.views.addTab(self.problems, "처리 기록")
+        self.comparison = QTableWidget(0, 8)
+        self.comparison.setHorizontalHeaderLabels(COMPARISON_HEADERS)
+        self.comparison.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.comparison.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.comparison_index = self.views.addTab(self.comparison, "엔진 비교")
+        self.views.setTabVisible(self.comparison_index, False)
+        self.views.currentChanged.connect(self.change_view)
         self.export_button = action("엑셀 저장")
         self.export_button.clicked.connect(self.save)
         top = QHBoxLayout()
@@ -146,6 +155,7 @@ class Review(QWidget):
 
     def set_report(self, report: Report):
         self.report = report
+        self.views.setTabVisible(self.comparison_index, report.comparing)
         self.dirty = True
         with QSignalBlocker(self.only_pending):
             self.only_pending.setChecked(any(page.pending for page in report.pages))
@@ -165,6 +175,19 @@ class Review(QWidget):
         self.export_button.setEnabled(True)
         self.changed.emit()
 
+    def change_view(self, index: int) -> None:
+        if self.report is None:
+            return
+        if index == 1 and self.summary_stale:
+            self.refresh_summary()
+        if index != self.comparison_index:
+            return
+        rows = comparison_rows(self.report)
+        self.comparison.setRowCount(len(rows))
+        for row, values in enumerate(rows):
+            for column, value in enumerate(values):
+                self.comparison.setItem(row, column, QTableWidgetItem(str(value)))
+
     def refresh_summary(self) -> bool:
         report = self.report
         sections = summary_sections(report)
@@ -179,12 +202,20 @@ class Review(QWidget):
         layout.addStretch()
         self.summary.setWidget(content)
         scrollbar.setValue(previous_scroll)
+        self.summary_stale = False
+        self.update_report_status()
+        return bool(sections)
+
+    def update_report_status(self) -> None:
+        report = self.report
         pending = sum(page.pending for page in report.pages)
         status = f"{report.form.name}   ·   처리 {len(report.pages)}쪽   ·   검토 필요 {pending}쪽"
+        devices = "/".join(sorted({timing.device for timing in report.timings.values()}))
+        if devices:
+            status += f"   ·   {ENGINE_NAMES[report.engine]} ({devices})"
         if self.problems.count() or report.issues or any(page.issue for page in report.pages):
             status += "   ·   처리 기록 확인"
         self.status.setText(status)
-        return bool(sections)
 
     def page_list(self, keep: int | None = None):
         with QSignalBlocker(self.pages):
@@ -303,8 +334,21 @@ class Review(QWidget):
         answer.pending = False
         answer.note = "수동 확인"
         self.dirty = True
-        self.page_list(number)
-        self.refresh_summary()
+        self.summary_stale = True
+        if self.only_pending.isChecked() and not page.pending:
+            row = self.pages.currentRow()
+            with QSignalBlocker(self.pages):
+                self.pages.takeItem(row)
+                self.pages.setCurrentRow(min(row, self.pages.count() - 1))
+            self.load_page()
+        else:
+            self.pages.currentItem().setText(f"{'검토' if page.pending else '완료'}   {page.scan.title}")
+            pending = next((pos for pos, item in enumerate(page.answers) if item.pending), index)
+            with QSignalBlocker(self.field):
+                self.field.setItemText(index, field.name)
+                self.field.setCurrentIndex(pending)
+            self.load_answer()
+        self.update_report_status()
         self.changed.emit()
 
     def save(self):
