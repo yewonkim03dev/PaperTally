@@ -41,7 +41,7 @@ const
   SHCNF_PATHW = $0005;
   SHCNF_FLUSHNOWAIT = $2000;
 
-procedure SHChangeNotify(EventId: Longint; Flags: Cardinal; ItemPath: String; Unused: NativeInt);
+procedure SHChangeNotify(EventId: Longint; Flags: Cardinal; ItemPath: String; Unused: Longint);
   external 'SHChangeNotify@shell32.dll stdcall';
 
 procedure CurStepChanged(CurStep: TSetupStep);
