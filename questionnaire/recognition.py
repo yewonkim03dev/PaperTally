@@ -18,6 +18,7 @@ from .scans import Scan, ScanIssue, ScanReader, camera_page
 POSSIBLE_MARK_RATIO = 0.003
 CLEAR_MARK_RATIO = 0.008
 SUMMARY_STATUS_HEADERS = ("유효 응답", "무응답", "검토 필요")
+MODEL_DISAGREEMENT = "OpenCV와 AI의 자동 판독이 다릅니다."
 COMPARISON_HEADERS = (
     "판독 엔진", "장치", "판독 쪽", "자동 판독", "검토 필요", "OpenCV와 응답 차이", "수동 확인과 일치", "판독 시간(초)",
 )
@@ -263,7 +264,7 @@ def model_choice(field: Field, marks: list[Mark]) -> Answer:
 def agree(omr: Answer, model: Answer) -> Answer:
     if omr.picks != model.picks:
         picks = tuple(sorted(set(omr.picks) | set(model.picks)))
-        return Answer(picks=picks, pending=True, note="OpenCV와 AI의 자동 판독이 다릅니다.")
+        return Answer(picks=picks, pending=True, note=MODEL_DISAGREEMENT)
     if model.pending or omr.pending:
         return Answer(picks=omr.picks, pending=True, note=model.note or omr.note)
     return Answer(picks=omr.picks)

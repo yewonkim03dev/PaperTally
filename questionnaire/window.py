@@ -20,6 +20,7 @@ from .forms import Field, Form, FormStore
 from .model_download import MODEL_DOWNLOADS, download_model
 from .recognition import Report, process
 from .review import Review
+from .review_store import ReviewStore
 from .scans import SUFFIXES, camera_page, file_scans, folder_scans, read_scan
 from .widgets import TemplateEditor, action, label
 
@@ -117,7 +118,7 @@ class MainWindow(QMainWindow):
         forms_row.addWidget(self.ocr)
 
         self.tabs = QTabWidget()
-        self.review = Review()
+        self.review = Review(ReviewStore(store.path.parent / "review.sqlite3"))
         self.camera = CameraPane(Path(self.staging.name))
         self.tabs.addTab(self.usb_page(), "USB 스캔본")
         self.tabs.addTab(self.camera_page(), "웹캠 촬영")
@@ -447,10 +448,11 @@ class MainWindow(QMainWindow):
             return None
 
     def can_replace_report(self) -> bool:
-        if not self.review.dirty:
+        saved = self.review.report is None and self.review.checkpoint.unexported()
+        if not (self.review.dirty or self.review.quick.drafts or saved):
             return True
         return QMessageBox.question(
-            self, "저장되지 않은 결과", "엑셀에 저장하지 않은 결과가 있습니다. 계속하시겠습니까?",
+            self, "검토 기록 교체", "엑셀에 저장하지 않은 검토 기록이 있습니다. 새 집계가 끝나면 이전 기록이 교체됩니다. 계속하시겠습니까?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes
 
@@ -539,7 +541,13 @@ class MainWindow(QMainWindow):
         if self.task is not None:
             self.cancel_task()
             event.ignore()
-        elif self.can_replace_report():
+        elif self.review.report is None or self.review.session is not None or self.can_replace_report():
+            if not self.review.save_quick_position() and QMessageBox.question(
+                self, "검토 기록 저장", "마지막 검토 위치와 미확정 입력을 저장하지 못했습니다. 종료할까요?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
             self.camera.stop_camera()
             self.staging.cleanup()
             event.accept()

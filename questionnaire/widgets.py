@@ -64,6 +64,12 @@ class Canvas(QGraphicsView):
         if self.surface.items():
             self.fitInView(self.surface.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
 
+    def fit_region(self, region: QRectF, factor: float = 1.0) -> None:
+        self.fitInView(region, Qt.AspectRatioMode.KeepAspectRatio)
+        if factor != 1.0:
+            self.scale(factor, factor)
+            self.centerOn(region.center())
+
     def set_boxes(self, boxes: list[tuple[Box, bool]]) -> None:
         for overlay in self.overlays:
             self.surface.removeItem(overlay)
