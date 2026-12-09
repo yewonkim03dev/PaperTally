@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from .forms import Field
 from .recognition import SUMMARY_STATUS_HEADERS, Report, align, summary_sections
 from .scans import read_scan
 from .widgets import Canvas, action, label
@@ -139,6 +140,7 @@ class Review(QWidget):
         self.only_pending.toggled.connect(lambda _: self.page_list())
         self.pages.currentRowChanged.connect(self.load_page)
         self.field.currentIndexChanged.connect(self.load_answer)
+        self.options.itemChanged.connect(self.change_choice)
         self.load_answer()
         self.export_button.setEnabled(False)
 
@@ -243,7 +245,7 @@ class Review(QWidget):
             note += " 원본 위치를 직접 확인하세요."
         self.note.setText(note)
         if page.transform is not None:
-            self.preview.set_boxes([(option.box, pos in answer.picks) for pos, option in enumerate(field.options)])
+            self.show_regions(field, answer.picks)
         if field.kind == "text":
             self.answers.setCurrentIndex(1)
             self.raw.setPlainText(answer.raw or "")
@@ -258,6 +260,31 @@ class Review(QWidget):
                 item.setCheckState(Qt.CheckState.Checked if pos in answer.picks else Qt.CheckState.Unchecked)
                 self.options.addItem(item)
 
+    def show_regions(self, field: Field, picks: tuple[int, ...]) -> None:
+        self.preview.set_boxes([(option.box, pos in picks) for pos, option in enumerate(field.options)])
+
+    def checked_options(self) -> tuple[int, ...]:
+        return tuple(pos for pos in range(self.options.count())
+                     if self.options.item(pos).checkState() == Qt.CheckState.Checked)
+
+    def change_choice(self, changed: QListWidgetItem) -> None:
+        number, index = self.page_index(), self.field.currentIndex()
+        if number is None or index < 0:
+            return
+        field = self.report.form.fields[index]
+        checked = self.checked_options()
+        if field.kind == "single" and checked:
+            # Clicking one of several automatic candidates accepts that candidate.
+            with QSignalBlocker(self.options):
+                changed.setCheckState(Qt.CheckState.Checked)
+                for row in checked:
+                    item = self.options.item(row)
+                    if item is not changed:
+                        item.setCheckState(Qt.CheckState.Unchecked)
+            checked = (self.options.row(changed),)
+        if self.report.pages[number].transform is not None:
+            self.show_regions(field, checked)
+
     def confirm_answer(self):
         number, index = self.page_index(), self.field.currentIndex()
         if number is None or index < 0:
@@ -268,8 +295,7 @@ class Review(QWidget):
         if field.kind == "text":
             answer.final = self.final.toPlainText().strip()
         else:
-            picks = tuple(pos for pos in range(self.options.count())
-                          if self.options.item(pos).checkState() == Qt.CheckState.Checked)
+            picks = self.checked_options()
             if field.kind == "single" and len(picks) > 1:
                 QMessageBox.information(self, "응답 확인", "선택지는 한 개만 남겨 주세요.")
                 return
