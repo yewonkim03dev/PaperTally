@@ -1,0 +1,43 @@
+# 설문지 집계
+
+USB 스캔본이나 웹캠 사진을 Windows에서 집계하는 데스크톱 앱입니다. 양식과 기준 이미지는 사용자 PC의 로컬 SQLite에 저장됩니다.
+
+## Windows에서 실행
+
+[Windows 빌드](https://github.com/yewonkim03dev/Questionnaire-Tabulator/actions/workflows/windows.yml)에서 성공한 실행의 `QuestionnaireTabulator-Windows-x64` 아티팩트를 받으세요. 다운로드한 파일 안의 `QuestionnaireTabulator-Windows-x64.zip`을 풀고, 폴더 안의 **QuestionnaireTabulator.exe**를 실행하세요. 동봉된 `_internal` 폴더도 같은 위치에 있어야 합니다. 대상 PC에는 Python을 설치할 필요가 없습니다.
+
+### 양식 등록
+
+1. **기준 파일로 새 양식**에서 빈 양식 또는 같은 양식의 작성된 스캔 한 장을 선택합니다. 웹캠으로 촬영한 사진도 기준으로 쓸 수 있습니다.
+2. 빈 양식일 때만 **기준 이미지가 미작성 원본입니다**를 선택합니다.
+3. 문항 유형을 선택합니다. 객관식은 선택지마다 펜으로 표시하는 안쪽을 드래그합니다. 손글씨는 답변이 들어가는 칸 전체를 드래그합니다. 등록한 양식은 다음 실행에서도 선택할 수 있습니다.
+
+### USB 스캔본과 웹캠
+
+- **USB 스캔본**에서 양식과 폴더 경로를 지정하고 **USB 자동 일괄 집계**를 누르세요. 하위 폴더의 PDF, JPG, PNG, TIFF, BMP, WEBP를 읽고, 여러 쪽을 담은 PDF와 TIFF는 페이지별로 처리합니다. 손상 파일의 이름과 오류는 처리 기록에 남습니다.
+- **웹캠 촬영**에서 카메라를 켜고 종이 전체가 보이도록 한 장씩 촬영하세요. **촬영분 집계**를 누르면 모아 둔 사진 전체를 처리합니다.
+- **검토 및 집계**에서 검토 대상으로 표시된 응답을 확인한 뒤 **엑셀 저장**을 누르세요. 엑셀에는 객관식 집계, 페이지별 응답, 처리 기록이 들어갑니다. 검토 대상 응답은 확정할 때까지 객관식 건수와 유효 응답 비율에서 제외됩니다. 확인한 결과는 앱을 닫기 전에 엑셀로 저장하세요.
+
+한 번에 같은 양식의 폴더 또는 촬영분을 처리합니다. 페이지 레이아웃이 다른 설문지는 페이지별 양식을 등록하세요. USB 원본은 읽기만 하므로 검토 중에는 USB를 연결해 두세요. 수기로 작성된 기준 이미지를 저장하면 필기가 있는 기준 이미지 사본도 로컬 양식 DB에 포함됩니다.
+
+### 한글 손글씨 OCR 및 문장 교정
+
+Windows PC에 [Ollama](https://ollama.com/download/windows)를 설치하고 실행한 다음, PowerShell에서 로컬 모델을 내려받습니다. 모델 다운로드에는 인터넷 연결과 약 3.3GB의 저장 공간이 필요합니다. 내려받은 모델로 판독할 때는 앱이 해당 PC의 `127.0.0.1:11434`에만 연결합니다.
+
+```powershell
+ollama pull qwen3-vl:4b-instruct
+```
+
+클라우드 기능을 꺼야 하는 PC에서는 [Ollama 로컬 설정](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)을 적용한 뒤 Ollama를 다시 시작하세요. 오프라인 PC에 모델을 준비할 때는 연결된 PC에서 내려받은 Ollama 모델 디렉터리를 옮기고, 대상 PC의 `OLLAMA_MODELS`를 해당 디렉터리로 설정합니다.
+
+OCR 원문과 교정 제안은 각각 보입니다. **교정 제안으로 채우기**를 누르거나 답변을 직접 입력한 다음 **이 응답 확정**을 누르세요. Ollama가 준비되지 않았으면 객관식 집계를 계속하고 손글씨 응답은 직접 입력할 수 있습니다. 손글씨 판독과 교정은 글자나 의미를 잘못 추정할 수 있어 확정 전에 이미지를 함께 확인하세요.
+
+## 개발과 패키징
+
+Python 3.12 x64를 사용합니다. Windows에서는 `python -m venv .venv` 실행 후 `.venv\Scripts\python.exe -m pip install -r requirements.txt`, `.venv\Scripts\python.exe main.py`를 실행하세요.
+
+```cmd
+scripts\build_windows.bat
+```
+
+패키징 결과는 `dist\QuestionnaireTabulator\`입니다. 로컬 테스트는 `python -m unittest discover -s tests -v`로 실행합니다.

@@ -1,0 +1,9 @@
+.DS_Store
+.venv*/
+.ollama-test/
+__pycache__/
+*.py[cod]
+build/
+dist/
+release/
+*.spec

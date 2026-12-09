@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from .forms import Field, Form
+from .handwriting import Handwriting, HandwritingError
+from .scans import Scan, ScanIssue, read_scan
+
+
+@dataclass
+class Answer:
+    picks: tuple[int, ...] = ()
+    raw: str | None = None
+    suggestion: str | None = None
+    final: str = ""
+    pending: bool = False
+    note: str = ""
+
+
+@dataclass
+class PageResult:
+    scan: Scan
+    answers: list[Answer]
+    transform: np.ndarray | None = None
+    issue: str = ""
+
+    @property
+    def pending(self) -> bool:
+        return any(answer.pending for answer in self.answers)
+
+
+@dataclass
+class Report:
+    form: Form
+    pages: list[PageResult] = field(default_factory=list)
+    issues: list[ScanIssue] = field(default_factory=list)
+    cancelled: bool = False
+
+
+class Alignment:
+    """Register a scan against static print while ignoring the response areas."""
+
+    def __init__(self, form: Form):
+        self.reference = form.reference
+        height, width = self.reference.shape
+        scale = min(1, 1250 / max(height, width))
+        self.size = (round(width * scale), round(height * scale))
+        self.small = cv2.resize(self.reference, self.size, interpolation=cv2.INTER_AREA)
+        mask = np.full(self.small.shape, 255, np.uint8)
+        for item in form.fields:
+            for option in item.options:
+                box = option.box
+                cv2.rectangle(mask, (round(box.x * scale) - 6, round(box.y * scale) - 6),
+                              (round((box.x + box.width) * scale) + 6,
+                               round((box.y + box.height) * scale) + 6), 0, -1)
+        self.mask = mask
+        self.static_ink = ((self.small < 180) & (mask > 0)).astype(np.uint8)
+        self.static_neighborhood = cv2.dilate(self.static_ink, np.ones((5, 5), np.uint8))
+        self.orb = cv2.ORB_create(nfeatures=2100, fastThreshold=12)
+        self.points, self.descriptors = self.orb.detectAndCompute(self.small, mask)
+        self.matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+
+    def match_features(self, image: np.ndarray) -> np.ndarray | None:
+        if self.descriptors is None:
+            return None
+        points, descriptors = self.orb.detectAndCompute(image, None)
+        if descriptors is None or len(descriptors) < 2:
+            return None
+        matches = self.matcher.knnMatch(self.descriptors, descriptors, k=2)
+        good = [pair[0] for pair in matches if len(pair) == 2 and pair[0].distance < 0.76 * pair[1].distance]
+        if len(good) < 12:
+            return None
+        reference = np.float32([self.points[match.queryIdx].pt for match in good])
+        scanned = np.float32([points[match.trainIdx].pt for match in good])
+        transform, inliers = cv2.findHomography(scanned, reference, cv2.RANSAC, 3.0)
+        if transform is None or not np.isfinite(transform).all():
+            return None
+        keep = inliers.ravel().astype(bool)
+        spread = np.ptp(reference[keep], axis=0) if np.any(keep) else (0, 0)
+        width, height = self.size
+        if keep.sum() < 10 or keep.mean() < 0.40 or spread[0] < 0.20 * width or spread[1] < 0.20 * height:
+            return None
+        return transform
+
+    def match_intensity(self, image: np.ndarray) -> np.ndarray | None:
+        width, height = self.size
+        factor = min(1, 850 / max(width, height))
+        size = (round(width * factor), round(height * factor))
+        reference = cv2.resize(self.small, size, interpolation=cv2.INTER_AREA)
+        scanned = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        mask = cv2.resize(self.mask, size, interpolation=cv2.INTER_NEAREST)
+        criteria = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 60, 1e-5)
+        try:
+            score, reference_to_scan = cv2.findTransformECC(
+                reference, scanned, np.eye(2, 3, dtype=np.float32), cv2.MOTION_AFFINE, criteria, mask
+            )
+        except cv2.error:
+            return None
+        if not np.isfinite(score) or score < 0.73:
+            return None
+        affine = cv2.invertAffineTransform(reference_to_scan)
+        affine[:, 2] /= factor
+        return np.vstack([affine, [0, 0, 1]])
+
+    def verify(self, image: np.ndarray, transform: np.ndarray | None) -> bool:
+        if transform is None or not np.isfinite(transform).all():
+            return False
+        width, height = self.size
+        frame = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
+        corners = cv2.perspectiveTransform(frame[None], transform)[0]
+        area = cv2.contourArea(corners, oriented=True) / (width * height)
+        if not 0.55 < area < 1.65 or np.max(np.abs((corners - frame) / self.size)) > 0.40:
+            return False
+        scanned = cv2.warpPerspective(image, transform, self.size, borderValue=255)
+        scanned_ink = ((scanned < 180) & (self.mask > 0)).astype(np.uint8)
+        if not self.static_ink.any() or not scanned_ink.any():
+            return False
+        scanned_neighborhood = cv2.dilate(scanned_ink, np.ones((5, 5), np.uint8))
+        recall = np.count_nonzero(self.static_ink & scanned_neighborhood) / self.static_ink.sum()
+        precision = np.count_nonzero(scanned_ink & self.static_neighborhood) / scanned_ink.sum()
+        return min(recall, precision) >= 0.63
+
+    def find_small(self, image: np.ndarray) -> np.ndarray | None:
+        if np.array_equal(self.small, image):
+            return np.eye(3)
+        if not self.static_ink.any() or not (image < 180).any():
+            return None
+        for method in (self.match_features, self.match_intensity):
+            transform = method(image)
+            if self.verify(image, transform):
+                return transform
+        return None
+
+    def find(self, scan: np.ndarray) -> np.ndarray | None:
+        height, width = scan.shape
+        ref_height, ref_width = self.reference.shape
+        small_width, small_height = self.size
+        scan_to_small = np.diag([small_width / width, small_height / height, 1])
+        small_to_ref = np.diag([ref_width / small_width, ref_height / small_height, 1])
+        small = cv2.resize(scan, self.size, interpolation=cv2.INTER_AREA)
+        transform = self.find_small(small)
+        if transform is not None:
+            return small_to_ref @ transform @ scan_to_small
+        # Duplex scans sometimes contain pages that are upside down.
+        transform = self.find_small(cv2.rotate(small, cv2.ROTATE_180))
+        if transform is None:
+            return None
+        flipped = np.array([[-1, 0, small_width - 1], [0, -1, small_height - 1], [0, 0, 1]])
+        return small_to_ref @ transform @ flipped @ scan_to_small
+
+
+def align(image: np.ndarray, transform: np.ndarray, form: Form) -> np.ndarray:
+    height, width = form.reference.shape
+    return cv2.warpPerspective(image, transform, (width, height), borderValue=255)
+
+
+def ink(image: np.ndarray, baseline: np.ndarray | None) -> float:
+    threshold = min(205, max(110, float(np.percentile(image, 80)) - 32))
+    mask = image < threshold
+    if baseline is not None:
+        print_mask = cv2.dilate((baseline < 210).astype(np.uint8), np.ones((5, 5), np.uint8))
+        mask &= print_mask == 0
+    return float(mask.mean())
+
+
+def choice(field: Field, image: np.ndarray, baseline: np.ndarray | None) -> Answer:
+    scores = [
+        ink(option.box.crop(image), option.box.crop(baseline) if baseline is not None else None)
+        for option in field.options
+    ]
+    clear = tuple(index for index, score in enumerate(scores) if score >= 0.07)
+    possible = tuple(index for index, score in enumerate(scores) if score >= 0.022)
+    if possible != clear or (field.kind == "single" and len(clear) > 1):
+        return Answer(picks=possible, pending=True, note="흐린 표시 또는 중복 표시를 확인하세요.")
+    return Answer(picks=clear)
+
+
+def text_answer(
+    field: Field, image: np.ndarray, baseline: np.ndarray | None,
+    writer: Handwriting | None, unavailable: str, stopping: Callable[[], bool],
+) -> Answer:
+    box = field.options[0].box
+    region = box.crop(image)
+    if ink(region, box.crop(baseline) if baseline is not None else None) < 0.001:
+        return Answer(raw="")
+    if writer is None:
+        return Answer(pending=True, note=unavailable)
+    try:
+        raw = writer.transcribe(region)
+    except HandwritingError as error:
+        return Answer(pending=True, note=str(error))
+    if stopping():
+        return Answer(raw=raw, pending=True, note="작업이 중지되었습니다.")
+    try:
+        suggestion = writer.correct(raw)
+    except HandwritingError as error:
+        return Answer(raw=raw, pending=True, note=str(error))
+    note = "손글씨 원본 및 교정 제안을 확인하세요." if raw else "필기가 있는지 원본을 확인하세요."
+    return Answer(raw=raw, suggestion=suggestion or None, pending=True, note=note)
+
+
+def process(
+    form: Form, scans: list[Scan], issues: list[ScanIssue], use_ocr: bool,
+    stopping: Callable[[], bool], progress: Callable[[str, int, int], None],
+    writer: Handwriting | None = None,
+) -> Report:
+    form.validate()
+    report = Report(form, issues=list(issues))
+    registration = Alignment(form)
+    baseline = form.reference if form.blank else None
+    unavailable = "손글씨를 직접 입력하세요."
+    if use_ocr and any(item.kind == "text" for item in form.fields):
+        writer = writer or Handwriting()
+        try:
+            writer.check_model()
+        except HandwritingError as error:
+            unavailable, writer = str(error), None
+    else:
+        writer = None
+
+    for index, scan in enumerate(scans):
+        if stopping():
+            break
+        progress(scan.title, index, len(scans))
+        transform = None
+        try:
+            original = read_scan(scan)
+            transform = registration.find(original)
+            if transform is None:
+                issue = "양식에 맞춰 정렬할 수 없습니다. 원본을 보고 응답을 확인하세요."
+            else:
+                image = align(original, transform, form)
+                answers = []
+                for item in form.fields:
+                    if stopping():
+                        answers.extend(Answer(pending=True, note="작업이 중지되었습니다.")
+                                       for _ in form.fields[len(answers):])
+                        break
+                    if item.kind == "text":
+                        answers.append(text_answer(item, image, baseline, writer, unavailable, stopping))
+                    else:
+                        answers.append(choice(item, image, baseline))
+                report.pages.append(PageResult(scan, answers, transform))
+                continue
+        except (OSError, ValueError, RuntimeError, cv2.error) as error:
+            issue = f"페이지 처리 실패 ({error})"
+        report.pages.append(PageResult(
+            scan, [Answer(pending=True, note=issue) for _ in form.fields], transform, issue,
+        ))
+    report.cancelled = stopping() or len(report.pages) < len(scans)
+    return report
+
+
+def totals(report: Report, index: int) -> tuple[list[int], int, int, int]:
+    counts = [0] * len(report.form.fields[index].options)
+    valid = blank = pending = 0
+    for page in report.pages:
+        answer = page.answers[index]
+        if answer.pending:
+            pending += 1
+        elif answer.picks or answer.final:
+            valid += 1
+            for pick in answer.picks:
+                counts[pick] += 1
+        else:
+            blank += 1
+    return counts, valid, blank, pending

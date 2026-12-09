@@ -1,0 +1,42 @@
+name: Windows MVP
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+          cache: pip
+      - name: Build portable Windows app
+        shell: cmd
+        run: scripts\build_windows.bat
+      - name: Verify scan pipeline
+        shell: cmd
+        run: .venv-build\Scripts\python.exe -m unittest discover -s tests -v
+      - name: Start the packaged app
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $app = Start-Process -FilePath 'dist\QuestionnaireTabulator\QuestionnaireTabulator.exe' -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($app.ExitCode -ne 0) { exit $app.ExitCode }
+      - name: Archive the portable folder
+        shell: pwsh
+        run: Compress-Archive -Path 'dist\QuestionnaireTabulator' -DestinationPath 'QuestionnaireTabulator-Windows-x64.zip'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuestionnaireTabulator-Windows-x64
+          path: QuestionnaireTabulator-Windows-x64.zip
+          if-no-files-found: error

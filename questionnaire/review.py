@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHeaderView, QHBoxLayout, QListWidget,
+    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+)
+
+from .recognition import Report, align, totals
+from .scans import read_scan
+from .widgets import Canvas, action, label
+from .workbook import export
+
+
+class Review(QWidget):
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.report: Report | None = None
+        self.dirty = False
+        self.status = label("USB 스캔본 또는 웹캠 모드에서 집계를 실행하세요.", "muted")
+        self.pages = QListWidget()
+        self.pages.setMinimumWidth(205)
+        self.only_pending = QCheckBox("검토 필요만")
+        self.preview = Canvas()
+        self.field = QComboBox()
+        self.note = label("", "muted")
+        self.options = QListWidget()
+        self.raw = QPlainTextEdit()
+        self.suggestion = QPlainTextEdit()
+        for area in (self.raw, self.suggestion):
+            area.setReadOnly(True)
+        self.final = QPlainTextEdit()
+        self.apply_suggestion = QPushButton("교정 제안으로 채우기")
+        self.apply_suggestion.clicked.connect(lambda: self.final.setPlainText(self.suggestion.toPlainText()))
+        text_area = QWidget()
+        text_layout = QVBoxLayout(text_area)
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        for title, area in [("OCR 원문", self.raw), ("교정 제안", self.suggestion), ("확정할 응답", self.final)]:
+            text_layout.addWidget(label(title, "section"))
+            text_layout.addWidget(area, 1)
+        text_layout.addWidget(self.apply_suggestion)
+        self.answers = QStackedWidget()
+        self.answers.addWidget(self.options)
+        self.answers.addWidget(text_area)
+        self.confirm = action("이 응답 확정")
+        self.confirm.clicked.connect(self.confirm_answer)
+
+        sidebar = QWidget()
+        left = QVBoxLayout(sidebar)
+        left.addWidget(self.only_pending)
+        left.addWidget(self.pages, 1)
+        sidebar.setMinimumWidth(220)
+        inspector = QWidget()
+        editor = QVBoxLayout(inspector)
+        editor.addWidget(label("응답 검토", "section"))
+        editor.addWidget(self.field)
+        editor.addWidget(self.note)
+        editor.addWidget(self.answers, 1)
+        editor.addWidget(self.confirm)
+        inspector.setMinimumWidth(310)
+        split = QSplitter()
+        for pane in (sidebar, self.preview, inspector):
+            split.addWidget(pane)
+        split.setSizes([220, 590, 340])
+        split.setStretchFactor(1, 1)
+
+        self.summary = QTableWidget(0, 7)
+        self.summary.setHorizontalHeaderLabels(
+            ["문항", "선택지", "건수", "유효 응답 비율", "유효 응답", "무응답", "검토 필요"]
+        )
+        self.summary.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.summary.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.summary.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.problems = QListWidget()
+        self.views = QTabWidget()
+        self.views.addTab(split, "페이지 검토")
+        self.views.addTab(self.summary, "객관식 집계")
+        self.views.addTab(self.problems, "처리 기록")
+        self.export_button = action("엑셀 저장")
+        self.export_button.clicked.connect(self.save)
+        top = QHBoxLayout()
+        top.addWidget(self.status, 1)
+        top.addWidget(self.export_button)
+        layout = QVBoxLayout(self)
+        layout.addLayout(top)
+        layout.addWidget(self.views, 1)
+        self.only_pending.toggled.connect(lambda _: self.page_list())
+        self.pages.currentRowChanged.connect(self.load_page)
+        self.field.currentIndexChanged.connect(self.load_answer)
+        self.load_answer()
+        self.export_button.setEnabled(False)
+
+    def set_report(self, report: Report):
+        self.report = report
+        self.dirty = True
+        with QSignalBlocker(self.only_pending):
+            self.only_pending.setChecked(any(page.pending for page in report.pages))
+        self.page_list()
+        self.problems.clear()
+        self.problems.addItems([f"{issue.label}   {issue.message}" for issue in report.issues])
+        self.problems.addItems([f"{page.scan.title}   {page.issue}" for page in report.pages if page.issue])
+        if report.cancelled:
+            self.problems.addItem("작업이 중지되었습니다. 처리된 페이지만 표시합니다.")
+        self.refresh_summary()
+        self.views.setCurrentIndex(0 if self.pages.count() else 2 if self.problems.count() else 1)
+        self.export_button.setEnabled(True)
+        self.changed.emit()
+
+    def refresh_summary(self):
+        report = self.report
+        rows = []
+        for index, field in enumerate(report.form.fields):
+            if field.kind != "text":
+                counts, valid, blank, pending = totals(report, index)
+                for option, count in zip(field.options, counts):
+                    ratio = f"{count / valid:.1%}" if valid else "–"
+                    rows.append((field.name, option.name, count, ratio, valid, blank, pending))
+        self.summary.setRowCount(len(rows))
+        for y, row in enumerate(rows):
+            for x, value in enumerate(row):
+                cell = QTableWidgetItem(str(value))
+                if x >= 2:
+                    cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.summary.setItem(y, x, cell)
+        pending = sum(page.pending for page in report.pages)
+        status = f"{report.form.name}   ·   처리 {len(report.pages)}쪽   ·   검토 필요 {pending}쪽"
+        if self.problems.count() or report.issues or any(page.issue for page in report.pages):
+            status += "   ·   처리 기록 확인"
+        self.status.setText(status)
+
+    def page_list(self, keep: int | None = None):
+        with QSignalBlocker(self.pages):
+            self.pages.clear()
+            if self.report:
+                for index, page in enumerate(self.report.pages):
+                    if not self.only_pending.isChecked() or page.pending:
+                        item = QListWidgetItem(f"{'검토' if page.pending else '완료'}   {page.scan.title}")
+                        item.setData(Qt.ItemDataRole.UserRole, index)
+                        item.setToolTip(page.scan.title)
+                        self.pages.addItem(item)
+                        if index == keep:
+                            self.pages.setCurrentItem(item)
+            if self.pages.currentRow() < 0 and self.pages.count():
+                self.pages.setCurrentRow(0)
+        self.load_page()
+
+    def page_index(self) -> int | None:
+        item = self.pages.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def load_page(self, *_):
+        index = self.page_index()
+        self.preview.show_image(None)
+        self.preview.setToolTip("")
+        with QSignalBlocker(self.field):
+            self.field.clear()
+            if index is not None:
+                report = self.report
+                page = report.pages[index]
+                for field, answer in zip(report.form.fields, page.answers):
+                    self.field.addItem(f"{'검토 · ' if answer.pending else ''}{field.name}")
+                pending = next((i for i, answer in enumerate(page.answers) if answer.pending), 0)
+                self.field.setCurrentIndex(pending)
+                try:
+                    image = read_scan(page.scan)
+                    if page.transform is not None:
+                        image = align(image, page.transform, report.form)
+                    self.preview.show_image(image)
+                except Exception:
+                    self.preview.setToolTip("원본을 열 수 없습니다. USB 연결 상태를 확인하세요.")
+        self.load_answer()
+
+    def load_answer(self, *_):
+        number, index = self.page_index(), self.field.currentIndex()
+        has_answer = number is not None and index >= 0
+        self.confirm.setEnabled(has_answer)
+        self.answers.setEnabled(has_answer)
+        self.options.clear()
+        self.preview.set_boxes([])
+        if not has_answer:
+            self.note.setText("")
+            return
+        field, page = self.report.form.fields[index], self.report.pages[number]
+        answer = page.answers[index]
+        note = answer.note or "응답을 확인한 뒤 확정할 수 있습니다."
+        if page.transform is None and not page.issue:
+            note += " 원본 위치를 직접 확인하세요."
+        self.note.setText(note)
+        if page.transform is not None:
+            self.preview.set_boxes([(option.box, pos in answer.picks) for pos, option in enumerate(field.options)])
+        if field.kind == "text":
+            self.answers.setCurrentIndex(1)
+            self.raw.setPlainText(answer.raw or "")
+            self.suggestion.setPlainText(answer.suggestion or "")
+            self.apply_suggestion.setEnabled(bool(answer.suggestion))
+            self.final.setPlainText((answer.raw or "") if answer.pending else answer.final)
+        else:
+            self.answers.setCurrentIndex(0)
+            for pos, option in enumerate(field.options):
+                item = QListWidgetItem(option.name)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked if pos in answer.picks else Qt.CheckState.Unchecked)
+                self.options.addItem(item)
+
+    def confirm_answer(self):
+        number, index = self.page_index(), self.field.currentIndex()
+        if number is None or index < 0:
+            return
+        page = self.report.pages[number]
+        field = self.report.form.fields[index]
+        answer = page.answers[index]
+        if field.kind == "text":
+            answer.final = self.final.toPlainText().strip()
+        else:
+            picks = tuple(pos for pos in range(self.options.count())
+                          if self.options.item(pos).checkState() == Qt.CheckState.Checked)
+            if field.kind == "single" and len(picks) > 1:
+                QMessageBox.information(self, "응답 확인", "선택지는 한 개만 남겨 주세요.")
+                return
+            answer.picks = picks
+        answer.pending = False
+        answer.note = "수동 확인"
+        self.dirty = True
+        self.page_list(number)
+        self.refresh_summary()
+        self.changed.emit()
+
+    def save(self):
+        path, _ = QFileDialog.getSaveFileName(self, "집계 결과 저장", "설문지 집계.xlsx", "Excel (*.xlsx)")
+        if not path:
+            return
+        destination = Path(path)
+        if destination.suffix.lower() != ".xlsx":
+            destination = destination.with_suffix(".xlsx")
+        try:
+            export(destination, self.report)
+        except Exception as error:
+            QMessageBox.warning(self, "엑셀 저장", str(error))
+            return
+        self.dirty = False
+        self.changed.emit()
+        QMessageBox.information(self, "엑셀 저장", str(destination))

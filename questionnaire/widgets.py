@@ -1,0 +1,326 @@
+from __future__ import annotations
+
+from copy import deepcopy
+
+import numpy as np
+from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGraphicsScene, QGraphicsView,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QRubberBand, QSplitter,
+    QVBoxLayout, QWidget,
+)
+
+from .forms import Box, Field, Form, FormStore, Option
+
+
+def label(text: str, role: str = "") -> QLabel:
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    widget.setWordWrap(True)
+    if role:
+        widget.setProperty("role", role)
+    return widget
+
+
+def action(text: str) -> QPushButton:
+    button = QPushButton(text)
+    button.setProperty("primary", True)
+    return button
+
+
+class Canvas(QGraphicsView):
+    box_drawn = Signal(object)
+
+    def __init__(self, editable: bool = False):
+        super().__init__()
+        self.editable = editable
+        self.surface = QGraphicsScene(self)
+        self.setScene(self.surface)
+        self.setBackgroundBrush(QColor("#e4eae6"))
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag if editable else QGraphicsView.DragMode.ScrollHandDrag)
+        self.band = QRubberBand(QRubberBand.Shape.Rectangle, self.viewport())
+        self.start = None
+        self.overlays = []
+        self.fitted = True
+        self.setMinimumSize(QSize(260, 270))
+
+    def show_image(self, data: np.ndarray | None) -> None:
+        self.surface.clear()
+        self.overlays.clear()
+        self.surface.setSceneRect(QRectF())
+        if data is not None:
+            height, width = data.shape
+            image = QImage(data.data, width, height, data.strides[0], QImage.Format.Format_Grayscale8)
+            self.surface.addPixmap(QPixmap.fromImage(image))
+            self.surface.setSceneRect(0, 0, width, height)
+        self.fit()
+
+    def fit(self) -> None:
+        self.fitted = True
+        self.resetTransform()
+        if self.surface.items():
+            self.fitInView(self.surface.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def set_boxes(self, boxes: list[tuple[Box, bool]]) -> None:
+        for overlay in self.overlays:
+            self.surface.removeItem(overlay)
+        self.overlays.clear()
+        for box, selected in boxes:
+            pen = QPen(QColor("#bd5a20" if selected else "#168471"))
+            pen.setWidthF(2)
+            pen.setCosmetic(True)
+            self.overlays.append(self.surface.addRect(box.x, box.y, box.width, box.height, pen))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.fitted:
+            self.fit()
+
+    def wheelEvent(self, event):
+        if self.surface.items():
+            self.fitted = False
+            factor = 1.17 if event.angleDelta().y() > 0 else 1 / 1.17
+            if 0.05 <= self.transform().m11() * factor <= 5:
+                self.scale(factor, factor)
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if not self.editable:
+            self.fit()
+        super().mouseDoubleClickEvent(event)
+
+    def mousePressEvent(self, event):
+        if self.editable and event.button() == Qt.MouseButton.LeftButton and self.surface.items():
+            self.start = event.position().toPoint()
+            self.band.setGeometry(QRect(self.start, QSize()))
+            self.band.show()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.start is not None:
+            self.band.setGeometry(QRect(self.start, event.position().toPoint()).normalized())
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.start is None:
+            super().mouseReleaseEvent(event)
+            return
+        self.band.hide()
+        area = QRectF(
+            self.mapToScene(self.start), self.mapToScene(event.position().toPoint())
+        ).normalized().intersected(self.surface.sceneRect())
+        self.start = None
+        box = Box(round(area.left()), round(area.top()), int(area.width()), int(area.height()))
+        if min(box.width, box.height) >= 5:
+            self.box_drawn.emit(box)
+        event.accept()
+
+
+class TemplateEditor(QDialog):
+    def __init__(self, form: Form, store: FormStore, parent: QWidget):
+        super().__init__(parent)
+        self.form = deepcopy(form)
+        self.store = store
+        self.saved_id = None
+        self.setWindowTitle("설문 양식 등록" if form.id is None else "설문 양식 편집")
+        self.resize(1080, 760)
+        self.name = QLineEdit(form.name)
+        self.name.setPlaceholderText("예. 이용자 만족도 조사")
+        self.blank = QCheckBox("기준 이미지가 미작성 원본입니다")
+        self.blank.setChecked(form.blank)
+        self.fields = QListWidget()
+        self.fields.setMaximumHeight(145)
+        self.field_name = QLineEdit()
+        self.kind = QComboBox()
+        for title, value in [("객관식 · 하나 선택", "single"), ("객관식 · 여러 개 선택", "multi"),
+                             ("주관식 · 한글 손글씨", "text")]:
+            self.kind.addItem(title, value)
+        self.options = QListWidget()
+        self.option_name = QLineEdit()
+        self.option_name.setPlaceholderText("선택지 이름")
+        self.canvas = Canvas(editable=True)
+        self.canvas.show_image(self.form.reference)
+        self.instruction = label("", "muted")
+        self.editor = QWidget()
+        self.remove_option = QPushButton("영역 삭제")
+        add_field = QPushButton("문항 추가")
+        remove_field = QPushButton("문항 삭제")
+        fit = QPushButton("페이지 맞춤")
+        fit.clicked.connect(self.canvas.fit)
+
+        side = QVBoxLayout()
+        side.addWidget(label("문항", "section"))
+        side.addWidget(self.fields)
+        buttons = QHBoxLayout()
+        buttons.addWidget(add_field)
+        buttons.addWidget(remove_field)
+        side.addLayout(buttons)
+        rules = QFormLayout()
+        rules.addRow("문항 이름", self.field_name)
+        rules.addRow("응답 유형", self.kind)
+        edit = QVBoxLayout(self.editor)
+        edit.setContentsMargins(0, 0, 0, 0)
+        edit.addLayout(rules)
+        edit.addWidget(self.instruction)
+        edit.addWidget(self.options, 1)
+        edit.addWidget(self.option_name)
+        edit.addWidget(self.remove_option)
+        side.addWidget(self.editor, 1)
+        sidebar = QWidget()
+        sidebar.setMinimumWidth(320)
+        sidebar.setLayout(side)
+
+        viewer = QWidget()
+        page = QVBoxLayout(viewer)
+        page.setContentsMargins(0, 0, 0, 0)
+        top = QHBoxLayout()
+        top.addWidget(label("기준 이미지 · 스크롤로 확대", "muted"), 1)
+        top.addWidget(fit)
+        page.addLayout(top)
+        page.addWidget(self.canvas)
+        split = QSplitter()
+        split.addWidget(sidebar)
+        split.addWidget(viewer)
+        split.setSizes([330, 720])
+        split.setChildrenCollapsible(False)
+
+        foot = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        foot.button(QDialogButtonBox.StandardButton.Save).setText("양식 저장")
+        foot.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
+        foot.accepted.connect(self.save)
+        foot.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(label("양식 이름", "section"))
+        layout.addWidget(self.name)
+        layout.addWidget(self.blank)
+        layout.addWidget(split, 1)
+        layout.addWidget(foot)
+
+        self.fields.currentRowChanged.connect(self.load_field)
+        self.options.currentRowChanged.connect(self.show_option)
+        self.canvas.box_drawn.connect(self.add_box)
+        self.field_name.textEdited.connect(self.rename_field)
+        self.option_name.textEdited.connect(self.rename_option)
+        self.kind.currentIndexChanged.connect(self.change_kind)
+        add_field.clicked.connect(self.add_field)
+        remove_field.clicked.connect(self.delete_field)
+        self.remove_option.clicked.connect(self.delete_option)
+        self.fields.addItems([field.name for field in self.form.fields])
+        self.fields.setCurrentRow(0)
+
+    def field(self) -> Field | None:
+        index = self.fields.currentRow()
+        return self.form.fields[index] if index >= 0 else None
+
+    def load_field(self, _row):
+        field = self.field()
+        self.editor.setEnabled(field is not None)
+        self.field_name.setText(field.name if field else "")
+        self.kind.blockSignals(True)
+        self.kind.setCurrentIndex(self.kind.findData(field.kind) if field else -1)
+        self.kind.blockSignals(False)
+        self.reload_options()
+
+    def reload_options(self, selected: int = -1) -> None:
+        field = self.field()
+        handwriting = field is not None and field.kind == "text"
+        if handwriting:
+            message = "오른쪽 이미지에서 손글씨 답변이 들어갈 칸 전체를 드래그하세요."
+        else:
+            message = "선택지마다 체크하는 부분의 안쪽을 드래그하고 이름을 입력하세요."
+        self.instruction.setText(message)
+        self.options.blockSignals(True)
+        self.options.clear()
+        if field:
+            self.options.addItems([f"{number}. {opt.name}" for number, opt in enumerate(field.options, 1)])
+        self.options.setCurrentRow(selected)
+        self.options.blockSignals(False)
+        self.show_option(selected)
+
+    def show_option(self, index):
+        field = self.field()
+        options = field.options if field else []
+        current = options[index] if 0 <= index < len(options) else None
+        self.option_name.setEnabled(current is not None and field.kind != "text")
+        self.option_name.setText(current.name if current else "")
+        self.remove_option.setEnabled(current is not None)
+        self.canvas.set_boxes([(option.box, number == index) for number, option in enumerate(options)])
+
+    def add_field(self):
+        names = {field.name for field in self.form.fields}
+        number = len(names) + 1
+        while f"문항 {number}" in names:
+            number += 1
+        self.form.fields.append(Field(f"문항 {number}", "single", []))
+        self.fields.addItem(self.form.fields[-1].name)
+        self.fields.setCurrentRow(self.fields.count() - 1)
+
+    def delete_field(self):
+        index = self.fields.currentRow()
+        if index >= 0:
+            self.form.fields.pop(index)
+            self.fields.takeItem(index)
+            self.load_field(self.fields.currentRow())
+
+    def rename_field(self, text):
+        self.field().name = text
+        self.fields.currentItem().setText(text or "이름 없는 문항")
+
+    def change_kind(self):
+        field = self.field()
+        if field is not None:
+            field.kind = self.kind.currentData()
+            self.reload_options()
+
+    def add_box(self, box):
+        field = self.field()
+        if field is None:
+            return
+        if field.kind == "text":
+            field.options[:] = [Option("손글씨", box)]
+        else:
+            number = len(field.options) + 1
+            names = {opt.name for opt in field.options}
+            while f"선택지 {number}" in names:
+                number += 1
+            field.options.append(Option(f"선택지 {number}", box))
+        self.reload_options(len(field.options) - 1)
+        if self.option_name.isEnabled():
+            self.option_name.setFocus()
+            self.option_name.selectAll()
+
+    def rename_option(self, text):
+        number = self.options.currentRow()
+        if number >= 0:
+            self.field().options[number].name = text
+            self.options.currentItem().setText(f"{number + 1}. {text}")
+
+    def delete_option(self):
+        number = self.options.currentRow()
+        if number >= 0:
+            self.field().options.pop(number)
+            self.reload_options(min(number, len(self.field().options) - 1))
+
+    def save(self):
+        self.form.name = self.name.text().strip()
+        self.form.blank = self.blank.isChecked()
+        for field in self.form.fields:
+            field.name = field.name.strip()
+            for option in field.options:
+                option.name = option.name.strip()
+        try:
+            self.saved_id = self.store.save(self.form)
+        except Exception as error:
+            QMessageBox.warning(self, "양식 저장", str(error))
+            return
+        self.accept()
