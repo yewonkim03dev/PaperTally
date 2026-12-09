@@ -4,6 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from PIL import UnidentifiedImageError
 from PySide6.QtCore import QSettings, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit, QMainWindow,
@@ -117,7 +118,7 @@ class MainWindow(QMainWindow):
         ))
         layout.addSpacing(12)
         layout.addLayout(path)
-        layout.addWidget(label("PDF, JPG, PNG, TIFF, BMP, WEBP", "muted"))
+        layout.addWidget(label("PDF, HEIC/HEIF, JPG, PNG, TIFF, BMP, WebP, GIF, AVIF 등", "muted"))
         layout.addSpacing(14)
         layout.addWidget(self.usb_start)
         layout.addStretch()
@@ -186,8 +187,10 @@ class MainWindow(QMainWindow):
 
     def create_form_from_file(self):
         suffixes = " ".join(f"*{ext}" for ext in sorted(SUFFIXES))
-        path, _ = QFileDialog.getOpenFileName(self, "빈 설문지 또는 작성된 스캔 선택",
-                                             self.folder.text(), f"스캔 파일 ({suffixes})")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "빈 설문지 또는 작성된 스캔 선택", self.folder.text(),
+            f"모든 파일 (*);;스캔 및 이미지 ({suffixes})",
+        )
         if not path:
             return
         try:
@@ -198,6 +201,8 @@ class MainWindow(QMainWindow):
                 if not ok:
                     return
             self.new_template(read_scan(pages[index - 1]))
+        except UnidentifiedImageError:
+            QMessageBox.warning(self, "기준 이미지", "PDF 또는 지원되는 이미지 파일을 선택해 주세요.")
         except Exception as error:
             QMessageBox.warning(self, "기준 이미지", str(error))
 

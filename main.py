@@ -5,10 +5,12 @@ from pathlib import Path
 from sqlite3 import Error as DatabaseError
 from tempfile import TemporaryDirectory
 
+from PIL import Image
 from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from questionnaire.forms import FormStore
+from questionnaire.scans import file_scans, read_scan
 from questionnaire.window import MainWindow
 
 STYLE = """
@@ -46,7 +48,14 @@ def main() -> int:
     app.setStyleSheet(STYLE)
     if "--smoke-test" in sys.argv:
         with TemporaryDirectory() as directory:
-            window = MainWindow(FormStore(Path(directory) / "forms.sqlite3"))
+            root = Path(directory)
+            for codec, name in [("HEIF", "기준.HEIC"), ("AVIF", "응답.avif"), ("JPEG2000", "응답.jp2")]:
+                path = root / name
+                Image.new("RGB", (96, 96), "white").save(path, format=codec)
+                scan, = file_scans(path)
+                if read_scan(scan).shape != (96, 96):
+                    return 1
+            window = MainWindow(FormStore(root / "forms.sqlite3"))
             window.show()
             app.processEvents()
             return 0 if window.close() else 1

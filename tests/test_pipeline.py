@@ -11,7 +11,7 @@ from PIL import Image
 
 from questionnaire.forms import Box, Field, Form, FormStore, Option
 from questionnaire.recognition import process, totals
-from questionnaire.scans import Scan, folder_scans
+from questionnaire.scans import Scan, file_scans, folder_scans, read_scan
 from questionnaire.workbook import export
 
 
@@ -49,6 +49,40 @@ class SampleOCR:
 
 
 class PipelineTest(unittest.TestCase):
+    def test_heic_and_mixed_scan_formats_are_detected_from_contents(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            reference = sample()
+            first, second = Box(120, 350, 28, 31), Box(190, 350, 28, 31)
+            fields = [Field("만족도", "single", [Option("예", first), Option("아니요", second)])]
+            base_path = root / "기준.HEIC"
+            Image.fromarray(reference).convert("RGB").save(base_path, format="HEIF", quality=96)
+            base, = file_scans(base_path)
+            self.assertEqual(base.format, "HEIF")
+            form = Form("설문", True, fields, read_scan(base))
+
+            usb = root / "USB"
+            usb.mkdir()
+            marked = reference.copy()
+            mark(marked, second)
+            image = Image.fromarray(marked).convert("RGB")
+            for name, kind in [("01.HEIC", "HEIF"), ("02", "PNG"), ("03.JPG", "AVIF"), ("04.jp2", "JPEG2000")]:
+                image.save(usb / name, format=kind)
+            blank = Image.fromarray(reference).convert("RGB")
+            image.copy().save(usb / "05.img", format="PDF", save_all=True, append_images=[blank.copy()])
+            image.copy().save(usb / "06.tiff", format="TIFF", save_all=True, append_images=[blank.copy()])
+            image.copy().save(usb / "07.gif", format="GIF", save_all=True, append_images=[blank.copy()])
+            (usb / "08.HEIC").write_bytes(b"corrupt")
+            (usb / "09.txt").write_text("ignore")
+
+            scans, issues = folder_scans(usb, lambda: False)
+            self.assertEqual([scan.format for scan in scans],
+                             ["HEIF", "PNG", "AVIF", "JPEG2000", "PDF", "PDF", "TIFF", "TIFF", "GIF"])
+            self.assertEqual([issue.label for issue in issues], ["08.HEIC"])
+            self.assertEqual(scans[5].title, "05.img · 2쪽")
+            report = process(form, scans, issues, False, lambda: False, lambda *_: None)
+            self.assertEqual(totals(report, 0), ([0, 7], 7, 2, 0))
+
     def test_usb_mixed_files_filled_reference_review_and_export(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
