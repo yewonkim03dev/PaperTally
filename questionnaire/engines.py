@@ -99,18 +99,25 @@ class ModelEngine:
         self.session_options = ort.SessionOptions()
         self.session_options.intra_op_num_threads = min(4, os.cpu_count() or 1)
         self.session_options.inter_op_num_threads = 1
-        use_cuda = (config.device != "cpu" and "CUDAExecutionProvider" in ort.get_available_providers()
+        available = ort.get_available_providers()
+        use_cuda = (config.device in ("auto", "cuda") and "CUDAExecutionProvider" in available
                     and cuda_driver_ready())
+        use_coreml = (sys.platform == "darwin" and config.device in ("auto", "coreml")
+                      and "CoreMLExecutionProvider" in available)
         if use_cuda and sys.platform == "win32":
             try:
                 ort.preload_dlls()
             except (ImportError, OSError, RuntimeError):
                 pass
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if use_cuda else ["CPUExecutionProvider"]
+        providers = ["CPUExecutionProvider"]
+        if use_cuda:
+            providers.insert(0, "CUDAExecutionProvider")
+        elif use_coreml:
+            providers.insert(0, ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}))
         try:
             self.session = self.open(providers)
         except Exception as error:
-            if not use_cuda:
+            if len(providers) == 1:
                 raise EngineError(f"모델을 열 수 없습니다. {error}") from error
             try:
                 self.session = self.open(["CPUExecutionProvider"])
@@ -127,7 +134,12 @@ class ModelEngine:
 
     @property
     def active_device(self) -> str:
-        return "CUDA" if "CUDAExecutionProvider" in self.session.get_providers() else "CPU"
+        providers = self.session.get_providers()
+        if "CUDAExecutionProvider" in providers:
+            return "CUDA"
+        if "CoreMLExecutionProvider" in providers:
+            return "Core ML"
+        return "CPU"
 
     def open(self, providers):
         return self.runtime.InferenceSession(str(self.path), sess_options=self.session_options, providers=providers)
@@ -136,7 +148,7 @@ class ModelEngine:
         try:
             result = self.session.run(None, {self.input_name: batch})[0]
         except Exception as error:
-            if self.device != "CUDA":
+            if self.device == "CPU":
                 raise EngineError(f"모델 판독에 실패했습니다. {error}") from error
             try:
                 self.session = self.open(["CPUExecutionProvider"])

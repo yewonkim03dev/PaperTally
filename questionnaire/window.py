@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
@@ -269,7 +270,8 @@ class MainWindow(QMainWindow):
         engine, device, partner = QComboBox(), QComboBox(), QComboBox()
         for key, name in ENGINE_NAMES.items():
             engine.addItem(name, key)
-        for key, name in (("auto", "자동 · CUDA 우선"), ("cpu", "CPU"), ("cuda", "NVIDIA CUDA · 사용 불가 시 CPU")):
+        accelerated = ("coreml", "Apple GPU · Core ML") if sys.platform == "darwin" else ("cuda", "NVIDIA CUDA")
+        for key, name in (("auto", "자동 · GPU 우선"), ("cpu", "CPU"), accelerated):
             device.addItem(name, key)
         for key, (name, _) in MODEL_FILES.items():
             partner.addItem(name, key)

@@ -37,6 +37,7 @@ USB 스캔본이나 웹캠 사진을 Windows에서 집계하는 데스크톱 앱
 - **교차 검증**은 OpenCV와 선택한 AI 모델의 결과가 모두 확실하고 일치할 때 집계합니다. AI가 목표 체크박스를 찾지 못했거나 두 판독이 다르면 페이지 검토에 표시합니다. 인쇄된 체크박스가 없는 표는 OpenCV로 처리할 수 있습니다.
 - **사용 가능한 엔진의 결과와 시간 비교**를 켜면 엔진별 판독 시간과 차이를 보여 줍니다. 수동으로 확정한 문항의 응답을 기준으로 일치율을 계산합니다. 각 엔진을 실제 설문지에 비교하기 전에는 OpenCV가 기본값입니다.
 - Windows에서 **자동** 또는 **NVIDIA CUDA**를 선택하면 호환되는 NVIDIA 드라이버, CUDA 12.8 이상 12.x, cuDNN 9.x가 준비된 경우 GPU를 사용합니다. CUDA를 초기화할 수 없으면 CPU에서 계속 처리합니다. 설치 파일에는 ONNX Runtime의 CUDA 실행 옵션이 포함되며 CUDA와 cuDNN 라이브러리는 PC에 별도로 준비합니다. [ONNX Runtime CUDA 요구사항](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements)
+- 맥에서 **자동** 또는 **Apple GPU · Core ML**을 선택하면 ONNX Runtime이 Core ML에 지원되는 연산을 맡깁니다. Core ML을 초기화하지 못하거나 일부 연산이 지원되지 않으면 CPU에서 계속 처리합니다. [ONNX Runtime Core ML](https://onnxruntime.ai/docs/execution-providers/CoreML-ExecutionProvider.html)
 
 집계에 고정된 장수 제한은 없습니다. PDF는 한 페이지씩 읽고, 엑셀의 상세 응답은 시트당 한도에 도달하면 이어지는 시트에 기록합니다. 모델 비교는 한 번의 집계에서 여러 판독을 실행하므로 개별 엔진으로 처리할 때보다 오래 걸립니다.
 
