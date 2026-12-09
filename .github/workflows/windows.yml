@@ -44,6 +44,8 @@ jobs:
         run: .venv-build\Scripts\python.exe -m unittest discover -s tests -v
       - name: Install the EXE and start the installed app
         shell: powershell
+        env:
+          DESKTOP_SHORTCUT_NAME: 설문지 집계.lnk
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP 'QuestionnaireTabulator install test'
           $log = Join-Path $env:RUNNER_TEMP 'questionnaire-setup.log'
@@ -59,7 +61,7 @@ jobs:
             throw 'The installer did not install the app and uninstaller.'
           }
           $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-          $shortcutName = '설문지 집계.lnk'
+          $shortcutName = $env:DESKTOP_SHORTCUT_NAME
           $shortcut = Join-Path $desktop $shortcutName
           if (!(Test-Path $shortcut)) { throw 'The installer did not create the desktop shortcut.' }
           $shell = New-Object -ComObject Shell.Application
