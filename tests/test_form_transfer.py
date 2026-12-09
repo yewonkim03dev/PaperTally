@@ -19,6 +19,26 @@ def sample_form() -> Form:
 
 
 class FormTransferTest(unittest.TestCase):
+    def test_deleting_a_form_only_removes_the_matching_record(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = FormStore(root / "forms.db")
+            form = sample_form()
+            other = sample_form()
+            other.name = "다른 양식"
+            kept = store.save(other)
+            deleted = store.save(form)
+            package = root / "설문 양식.qform"
+            export_form(package, store.get(deleted))
+
+            with self.assertRaises(ValueError):
+                store.delete(deleted, other.name)
+            store.delete(deleted, form.name)
+            self.assertEqual(store.entries(), [(kept, other.name)])
+
+            restored = store.save(read_form(package))
+            self.assertEqual(store.get(restored).fields, form.fields)
+
     def test_round_trip_in_another_database_preserves_images_and_regions(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

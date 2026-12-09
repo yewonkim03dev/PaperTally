@@ -6,7 +6,7 @@ from sqlite3 import Error as DatabaseError
 from tempfile import TemporaryDirectory
 
 from PIL import UnidentifiedImageError
-from PySide6.QtCore import QSettings, QThread, Signal
+from PySide6.QtCore import QSettings, QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit, QMainWindow,
     QMenu, QMessageBox, QProgressBar, QPushButton, QTabWidget, QVBoxLayout, QWidget,
@@ -58,11 +58,13 @@ class MainWindow(QMainWindow):
         self.new_form.clicked.connect(self.create_form_from_file)
         self.edit_form = QPushButton("양식 편집")
         self.edit_form.clicked.connect(self.open_selected_form)
-        self.form_files = QPushButton("양식 파일")
-        form_menu = QMenu(self.form_files)
+        self.form_management = QPushButton("양식 관리")
+        form_menu = QMenu(self.form_management)
         form_menu.addAction("양식 불러오기…", self.import_form)
         self.export_form_action = form_menu.addAction("선택한 양식 내보내기…", self.export_selected_form)
-        self.form_files.setMenu(form_menu)
+        form_menu.addSeparator()
+        self.delete_form_action = form_menu.addAction("선택한 양식 삭제…", self.delete_selected_form)
+        self.form_management.setMenu(form_menu)
         self.ocr = QCheckBox("한글 손글씨 OCR 및 문장 교정")
         self.ocr.setChecked(True)
         self.ocr.setToolTip("로컬 Ollama와 qwen3-vl:4b-instruct 모델을 사용합니다.")
@@ -71,7 +73,7 @@ class MainWindow(QMainWindow):
         forms_row.addWidget(self.forms, 1)
         forms_row.addWidget(self.new_form)
         forms_row.addWidget(self.edit_form)
-        forms_row.addWidget(self.form_files)
+        forms_row.addWidget(self.form_management)
         forms_row.addWidget(self.ocr)
 
         self.tabs = QTabWidget()
@@ -192,8 +194,9 @@ class MainWindow(QMainWindow):
         idle = self.task is None
         form_available = self.forms.currentData() is not None
         self.edit_form.setEnabled(idle and form_available)
-        self.form_files.setEnabled(idle)
+        self.form_management.setEnabled(idle)
         self.export_form_action.setEnabled(idle and form_available)
+        self.delete_form_action.setEnabled(idle and form_available)
         self.usb_start.setEnabled(idle and form_available and bool(self.folder.text().strip()))
         captured = bool(self.camera.scans) and not self.camera.capturing
         self.camera_start.setEnabled(idle and captured and form_available)
@@ -273,6 +276,35 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "양식 내보내기", str(error))
             return
         self.task_label.setText(f"양식을 내보냈습니다.  ·  {path.name}")
+
+    def delete_selected_form(self):
+        key = self.forms.currentData()
+        if key is None:
+            return
+        name = self.forms.currentText()
+        confirmation = QMessageBox(
+            QMessageBox.Icon.Warning, "양식 삭제",
+            f"‘{name}’ 양식을 삭제할까요?\n삭제한 양식은 앱에서 복구할 수 없습니다.", parent=self,
+        )
+        confirmation.setTextFormat(Qt.TextFormat.PlainText)
+        delete = confirmation.addButton("삭제", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = confirmation.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        confirmation.setDefaultButton(cancel)
+        confirmation.setEscapeButton(cancel)
+        confirmation.exec()
+        if confirmation.clickedButton() is not delete:
+            return
+
+        try:
+            self.store.delete(key, name)
+        except (ValueError, DatabaseError) as error:
+            self.reload_forms()
+            QMessageBox.warning(self, "양식 삭제", str(error))
+            return
+        if self.settings.value("selected_form_id", 0, int) == key:
+            self.settings.remove("selected_form_id")
+        self.reload_forms()
+        self.task_label.setText(f"양식을 삭제했습니다.  ·  {name}")
 
     def edit_template(self, form: Form):
         editor = TemplateEditor(form, self.store, self)

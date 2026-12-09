@@ -132,6 +132,12 @@ class FormStore:
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute("SELECT id, name FROM forms ORDER BY name").fetchall()
 
+    def delete(self, form_id: int, name: str) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            deleted = db.execute("DELETE FROM forms WHERE id = ? AND name = ?", (form_id, name))
+            if deleted.rowcount != 1:
+                raise ValueError("선택한 양식이 변경되었거나 이미 삭제되었습니다.")
+
     def get(self, form_id: int) -> Form:
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute(
