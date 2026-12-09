@@ -119,6 +119,10 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.review = Review(ReviewStore(store.path.parent / "review.sqlite3"))
+        self.review.quick.only_pending.setChecked(self.settings.value("quick_only_pending", True, bool))
+        self.review.quick.only_pending.toggled.connect(
+            lambda checked: self.settings.setValue("quick_only_pending", checked)
+        )
         self.camera = CameraPane(Path(self.staging.name))
         self.tabs.addTab(self.usb_page(), "USB 스캔본")
         self.tabs.addTab(self.camera_page(), "웹캠 촬영")

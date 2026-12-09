@@ -9,9 +9,10 @@ import numpy as np
 from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from questionnaire.forms import Box, Field, Form, Option
+from questionnaire.quick_review import QuickReviewHelp
 from questionnaire.recognition import MODEL_DISAGREEMENT, Answer, PageResult, Report
 from questionnaire.review import Review
 from questionnaire.review_store import ReviewStore
@@ -114,7 +115,6 @@ class ReviewTest(unittest.TestCase):
                 self.assertEqual(quick.position, (1, 1))
                 QTest.keyClick(quick, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
                 self.assertFalse(report.pages[1].answers[1].pending)
-                QTest.keyClick(quick, Qt.Key.Key_Tab)
                 self.assertEqual(quick.position, (0, 0))
                 QTest.keyClick(quick, Qt.Key.Key_2)
                 self.assertEqual(quick.value((0, 0)), (1,))
@@ -131,6 +131,58 @@ class ReviewTest(unittest.TestCase):
                 QTest.keyClick(quick.text, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
                 self.assertEqual(report.pages[0].answers[2].final, "123\nabc")
                 self.assertEqual(quick.position, (0, 0))
+            finally:
+                review.close()
+
+    def test_quick_filter_skips_completed_questions_and_pages(self):
+        with TemporaryDirectory() as directory:
+            report, path = self.review_fixture(Path(directory))
+            report.pages.insert(1, PageResult(Scan(path, 0, "완료"), [Answer(), Answer(), Answer()], np.eye(3)))
+            review = Review()
+            try:
+                quick = self.show_quick(review, report)
+                self.assertTrue(quick.only_pending.isChecked())
+                self.assertEqual(quick.position, (2, 1))
+                QTest.keyClick(quick, Qt.Key.Key_Left)
+                self.assertEqual(quick.position, (0, 0))
+                QTest.keyClick(quick, Qt.Key.Key_Down)
+                self.assertEqual(quick.position, (0, 2))
+
+                quick.only_pending.click()
+                QTest.keyClick(quick, Qt.Key.Key_Up)
+                self.assertEqual(quick.position, (0, 1))
+                QTest.keyClick(quick, Qt.Key.Key_Return)
+                self.assertEqual(quick.position, (0, 2))
+                QTest.keyClick(quick, Qt.Key.Key_Right)
+                self.assertEqual(quick.position, (1, 2))
+                QTest.keyClick(quick, Qt.Key.Key_Tab)
+                self.assertEqual(quick.position, (2, 1))
+
+                quick.only_pending.click()
+                review.commit_changes({(0, 0): Answer((0,)), (0, 2): Answer(), (2, 1): Answer((0,))})
+                quick.activate()
+                self.assertIsNone(quick.position)
+                QTest.keyClick(quick, Qt.Key.Key_Left)
+                self.assertIsNone(quick.position)
+                quick.only_pending.click()
+                self.assertEqual(quick.position, (0, 0))
+            finally:
+                review.close()
+
+    def test_f1_opens_grouped_shortcut_help(self):
+        with TemporaryDirectory() as directory:
+            report, _ = self.review_fixture(Path(directory))
+            review = Review()
+            try:
+                quick = self.show_quick(review, report)
+                with patch.object(QuickReviewHelp, "exec") as show:
+                    QTest.keyClick(quick, Qt.Key.Key_F1)
+                    show.assert_called_once()
+                    dialog = quick.findChild(QuickReviewHelp)
+                    keycaps = [item.text() for item in dialog.findChildren(QLabel) if item.property("role") == "shortcut"]
+                    self.assertIn("1–9", keycaps)
+                    self.assertIn("Space", keycaps)
+                    self.assertGreaterEqual(len(keycaps), 15)
             finally:
                 review.close()
 

@@ -6,9 +6,10 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QRectF, QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
-    QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem,
+    QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .engines import ENGINE_NAMES
@@ -35,6 +36,89 @@ def review_queue(report: Report) -> list[Position]:
         if disputed or regular:
             pages.append((not disputed, disputed + regular))
     return [position for _, group in sorted(pages) for position in group]
+
+
+def shortcut_text(key: str) -> str:
+    return QKeySequence(key).toString(QKeySequence.SequenceFormat.NativeText).replace("Return", "Enter")
+
+
+class QuickReviewHelp(QDialog):
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setWindowTitle("빠른 검토 도움말")
+        self.setStyleSheet("""
+            QFrame[shortcutGroup="true"] { background: #fff; border: 1px solid #d4e2db; border-radius: 8px; }
+            QLabel[role="shortcut"] {
+                background: #edf3ef; color: #24574c; border: 1px solid #d4e2db;
+                border-radius: 5px; padding: 3px 7px; font-weight: 650;
+            }
+        """)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(24, 22, 24, 18)
+        body.setSpacing(12)
+        body.addWidget(label("빠른 검토 단축키", "heading"))
+        body.addWidget(label("‘검토 필요만’을 켜면 방향키로 검토가 필요한 응답 사이를 이동합니다.", "muted"))
+        groups = QGridLayout()
+        groups.setSpacing(12)
+        groups.setColumnStretch(0, 1)
+        groups.setColumnStretch(1, 1)
+        groups.addWidget(self.group("응답 입력 및 확정", [
+            (("1–9",), "선택지 선택"),
+            (("0",), "무응답으로 지우기"),
+            (("Return",), "확정하고 다음 문항으로 이동"),
+            (("Ctrl+Return",), "주관식 응답 확정"),
+            (("Shift+Return",), "페이지 응답 일괄 확정"),
+        ]), 0, 0)
+        groups.addWidget(self.group("이동", [
+            (("Up", "Down"), "이전·다음 문항"),
+            (("Left", "Right"), "이전·다음 페이지"),
+            (("Tab",), "다음 검토 필요 문항"),
+            (("Shift+Tab",), "이전 검토 필요 문항"),
+        ]), 0, 1)
+        groups.addWidget(self.group("보기 및 도움말", [
+            (("Space",), "문항 확대와 전체 페이지 전환"),
+            (("F1",), "단축키 도움말 열기"),
+        ]), 1, 0)
+        groups.addWidget(self.group("수정 및 저장", [
+            (("Ctrl+Z",), "실행 취소"),
+            (("Ctrl+Shift+Z", "Ctrl+Y"), "다시 실행"),
+            (("Ctrl+S",), "엑셀 저장"),
+        ]), 1, 1)
+        body.addLayout(groups)
+        foot = QHBoxLayout()
+        foot.addStretch()
+        close = action("닫기")
+        close.setDefault(True)
+        close.clicked.connect(self.accept)
+        foot.addWidget(close)
+        body.addLayout(foot)
+
+    @staticmethod
+    def group(title, rows) -> QFrame:
+        panel = QFrame()
+        panel.setProperty("shortcutGroup", True)
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(14, 12, 14, 12)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(7)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(len(rows) + 1, 1)
+        grid.addWidget(label(title, "section"), 0, 0, 1, 2)
+        for index, (keys, description) in enumerate(rows, 1):
+            keycaps = QHBoxLayout()
+            keycaps.setSpacing(4)
+            for key in keys:
+                name = shortcut_text(key) if key != "1–9" else key
+                cap = label(name, "shortcut")
+                cap.setWordWrap(False)
+                cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                keycaps.addWidget(cap)
+            keycaps.addStretch()
+            grid.addLayout(keycaps, index, 0)
+            detail = label(description)
+            detail.setWordWrap(False)
+            grid.addWidget(detail, index, 1)
+        return panel
 
 
 class QuickPreview(Canvas):
@@ -101,7 +185,7 @@ class QuickReview(QWidget):
         self.blank.clicked.connect(lambda: self.choose(0))
         self.zoom = QPushButton("Space · 확대 전환")
         self.zoom.clicked.connect(self.toggle_zoom)
-        self.confirm = action("Enter · 응답 확정")
+        self.confirm = action(f"{shortcut_text('Return')} · 응답 확정")
         self.confirm.clicked.connect(self.submit)
         self.batch = QPushButton("이 페이지 일괄 확정…")
         self.batch.clicked.connect(self.submit_page)
@@ -109,10 +193,14 @@ class QuickReview(QWidget):
         self.prev_pending.clicked.connect(lambda: self.move_pending(-1))
         self.next_pending = QPushButton("다음 검토")
         self.next_pending.clicked.connect(lambda: self.move_pending(1))
+        self.only_pending = QCheckBox("검토 필요만")
+        self.only_pending.setChecked(True)
+        self.only_pending.toggled.connect(self.activate)
         help_button = QPushButton("F1 · 단축키")
         help_button.clicked.connect(self.help)
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.progress, 1)
+        toolbar.addWidget(self.only_pending)
         toolbar.addWidget(self.prev_pending)
         toolbar.addWidget(self.next_pending)
         toolbar.addWidget(help_button)
@@ -145,7 +233,8 @@ class QuickReview(QWidget):
         self.report, self.queue = report, queue
         self.indices = {pos: index for index, pos in enumerate(queue)}
         self.remaining = {pos for pos in queue if self.answer(pos).pending}
-        self.position = position or next((pos for pos in queue if pos in self.remaining), None)
+        self.position = position
+        self.position = self.filtered_position()
         self.visible_page = None
         self.cache.clear()
         self.drafts = drafts
@@ -157,8 +246,19 @@ class QuickReview(QWidget):
             self.render()
 
     def activate(self):
+        position = self.filtered_position()
+        if position != self.position:
+            self.enter_position(position)
+            return
         self.render()
         self.setFocus()
+
+    def filtered_position(self) -> Position | None:
+        if self.only_pending.isChecked():
+            return self.position if self.position in self.remaining else self.pending_position(1)
+        if self.report and self.report.pages and self.report.form.fields:
+            return self.position or (0, 0)
+        return None
 
     def answer(self, pos: Position) -> Answer:
         return self.report.pages[pos[0]].answers[pos[1]]
@@ -208,8 +308,9 @@ class QuickReview(QWidget):
         if not selectable:
             self.preview.show_image(None)
             self.visible_page = None
-            self.title.setText("검토가 끝났습니다." if reporting else "")
-            self.note.setText("")
+            finished = reporting and self.only_pending.isChecked() and bool(self.report.pages)
+            self.title.setText("검토가 끝났습니다." if finished else "")
+            self.note.setText("모든 응답을 보려면 ‘검토 필요만’ 체크를 해제하세요." if finished else "")
             return
         page_index, field_index = pos
         field = self.report.form.fields[field_index]
@@ -238,7 +339,8 @@ class QuickReview(QWidget):
         handwriting = field.kind == "text"
         self.input.setCurrentIndex(1 if handwriting else 0)
         self.blank.setEnabled(not handwriting)
-        self.confirm.setText("Ctrl+Enter · 응답 확정" if handwriting else "Enter · 응답 확정")
+        confirm_key = shortcut_text("Ctrl+Return" if handwriting else "Return")
+        self.confirm.setText(f"{confirm_key} · 응답 확정")
         if handwriting:
             with QSignalBlocker(self.text):
                 self.text.setPlainText(value)
@@ -317,26 +419,47 @@ class QuickReview(QWidget):
         self.setFocus()
         self.owner.save_quick_position()
 
-    def move_pending(self, step: int):
+    def pending_position(self, step: int) -> Position | None:
         if not self.remaining:
-            return
+            return None
         start = self.indices.get(self.position, -1 if step > 0 else 0)
         for offset in range(1, len(self.queue) + 1):
             key = self.queue[(start + step * offset) % len(self.queue)]
             if key in self.remaining:
-                self.enter_position(key)
-                return
+                return key
+        return None
+
+    def move_pending(self, step: int):
+        position = self.pending_position(step)
+        if position is not None:
+            self.enter_position(position)
 
     def move_axis(self, vertical: bool, delta: int):
         if self.position is None:
-            if self.report and self.report.pages and self.report.form.fields:
-                self.enter_position((0, 0))
             return
         page, field = self.position
+        pages, fields = len(self.report.pages), len(self.report.form.fields)
+        if self.only_pending.isChecked():
+            if vertical:
+                for target in range(field + delta, fields if delta > 0 else -1, delta):
+                    if (page, target) in self.remaining:
+                        self.enter_position((page, target))
+                        return
+            else:
+                for target in range(page + delta, pages if delta > 0 else -1, delta):
+                    if (target, field) in self.remaining:
+                        self.enter_position((target, field))
+                        return
+                    destination = next(((target, index) for index in range(fields)
+                                        if (target, index) in self.remaining), None)
+                    if destination is not None:
+                        self.enter_position(destination)
+                        return
+            return
         if vertical:
-            field = max(0, min(len(self.report.form.fields) - 1, field + delta))
+            field = max(0, min(fields - 1, field + delta))
         else:
-            page = max(0, min(len(self.report.pages) - 1, page + delta))
+            page = max(0, min(pages - 1, page + delta))
         self.enter_position((page, field))
 
     def confirmed(self, pos: Position) -> Answer | None:
@@ -396,13 +519,19 @@ class QuickReview(QWidget):
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
         dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
         if dialog.exec() == QMessageBox.StandardButton.Yes.value and self.owner.commit_changes(updates):
-            self.after_confirm()
+            self.after_confirm(next_page=True)
 
-    def after_confirm(self):
-        if self.remaining:
-            self.move_pending(1)
+    def after_confirm(self, *, next_page: bool = False):
+        if self.only_pending.isChecked():
+            self.enter_position(self.pending_position(1))
+            return
+        page, field = self.position
+        if not next_page and field + 1 < len(self.report.form.fields):
+            self.enter_position((page, field + 1))
+        elif page + 1 < len(self.report.pages):
+            self.enter_position((page + 1, 0))
         else:
-            self.enter_position(None)
+            self.enter_position(self.position)
 
     def undo_or_redo(self, redo: bool):
         pos = self.position
@@ -413,15 +542,13 @@ class QuickReview(QWidget):
             return
         changed = self.owner.undo_change(redo=redo)
         if changed is not None:
-            self.enter_position(changed)
+            self.position = changed
+            self.enter_position(self.filtered_position())
 
     def help(self):
-        QMessageBox.information(self, "빠른 검토 단축키", "\n".join((
-            "1–9 선택지 선택 · 0 무응답", "Enter 확정 후 다음 검토 · Shift+Enter 페이지 일괄 확정",
-            "↑/↓ 문항 이동 · ←/→ 페이지 이동", "Tab/Shift+Tab 다음/이전 검토", "Space 원본 확대 전환",
-            "Ctrl+Z 실행 취소 · Ctrl+Shift+Z 또는 Ctrl+Y 다시 실행", "Ctrl+S 엑셀 저장 · F1 도움말",
-            "주관식은 일반 키로 입력하고 Ctrl+Enter로 확정합니다.",
-        )))
+        dialog = QuickReviewHelp(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def eventFilter(self, watched, event):
         if (event.type() not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride) or not self.isVisible()
@@ -455,6 +582,8 @@ class QuickReview(QWidget):
             callback = partial(self.move_axis, key in (Qt.Key.Key_Up, Qt.Key.Key_Down),
                                -1 if key in (Qt.Key.Key_Up, Qt.Key.Key_Left) else 1)
         elif modifiers == no_modifier and key == Qt.Key.Key_Space:
+            if watched is self.only_pending:
+                return False
             callback = self.toggle_zoom
         else:
             return False
