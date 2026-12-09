@@ -22,8 +22,12 @@ UninstallDisplayIcon={app}\{#MyExe}
 [Files]
 Source: "..\dist\QuestionnaireTabulator\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[Tasks]
+Name: "desktopicon"; Description: "바탕화면에 바로가기 만들기"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyExe}"
+Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyExe}"; Description: "설문지 집계 실행"; Flags: nowait postinstall skipifsilent

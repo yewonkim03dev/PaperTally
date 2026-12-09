@@ -4,7 +4,7 @@ USB 스캔본이나 웹캠 사진을 Windows에서 집계하는 데스크톱 앱
 
 ## Windows에서 실행
 
-[Windows 빌드](https://github.com/yewonkim03dev/Questionnaire-Tabulator/actions/workflows/windows.yml)의 성공한 실행에서 **QuestionnaireTabulatorSetup-x64.exe**를 받아 실행하세요. 설치 후 시작 메뉴에서 **설문지 집계**를 열 수 있습니다. 설치 프로그램에 실행에 필요한 파일이 포함되어 있습니다.
+[Windows 빌드](https://github.com/yewonkim03dev/Questionnaire-Tabulator/actions/workflows/windows.yml)의 성공한 실행에서 **QuestionnaireTabulatorSetup-x64.exe**를 받아 실행하세요. 설치 중 **바탕화면에 바로가기 만들기**를 선택할 수 있습니다. 설치 후 시작 메뉴에서 **설문지 집계**를 열 수 있습니다.
 
 ### 양식 등록
 

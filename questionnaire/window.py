@@ -48,7 +48,7 @@ class MainWindow(QMainWindow):
 
         self.forms = QComboBox()
         self.forms.setMinimumWidth(235)
-        self.forms.currentIndexChanged.connect(self.update_controls)
+        self.forms.currentIndexChanged.connect(self.form_selection_changed)
         self.new_form = QPushButton("기준 파일로 새 양식")
         self.new_form.clicked.connect(self.create_form_from_file)
         self.edit_form = QPushButton("양식 편집")
@@ -154,16 +154,25 @@ class MainWindow(QMainWindow):
             self.camera.stop_camera()
 
     def reload_forms(self, select=None):
+        entries = self.store.entries()
+        if select is None:
+            select = self.settings.value("selected_form_id", 0, int)
         self.forms.blockSignals(True)
         self.forms.clear()
         self.forms.addItem("양식 선택", None)
-        for key, name in self.store.entries():
+        for key, name in entries:
             self.forms.addItem(name, key)
         index = self.forms.findData(select)
-        if select is None and self.forms.count() == 2:
-            index = 1
+        if index < 0 and entries:
+            index = self.forms.findData(max(key for key, _ in entries))
         self.forms.setCurrentIndex(max(0, index))
         self.forms.blockSignals(False)
+        self.form_selection_changed()
+
+    def form_selection_changed(self, *_):
+        selected = self.forms.currentData()
+        if selected is not None:
+            self.settings.setValue("selected_form_id", selected)
         self.update_controls()
 
     def update_controls(self, *_):

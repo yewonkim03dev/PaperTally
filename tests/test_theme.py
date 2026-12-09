@@ -3,18 +3,55 @@ import os
 import sys
 import unittest
 from ctypes import wintypes
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from PySide6.QtCore import Qt
+import numpy as np
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QLineEdit, QMainWindow, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from main import STYLE
+from questionnaire.forms import Box, Field, Form, FormStore, Option
 from questionnaire.theme import TEXT_COLOR, WINDOW_COLOR, apply_light_theme
+from questionnaire.window import MainWindow
 
 
 class ThemeTest(unittest.TestCase):
+    def test_form_selection_survives_reopening_with_the_same_database(self):
+        if sys.platform != "win32":
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            settings_path = str(folder / "settings.ini")
+            store = FormStore(folder / "forms.sqlite3")
+            reference = np.full((80, 80), 255, dtype=np.uint8)
+            field = Field("문항 1", "single", [Option("예", Box(5, 5, 20, 20))])
+            first = store.save(Form("첫 번째 양식", True, [field], reference))
+            second = store.save(Form("두 번째 양식", True, [field], reference))
+            settings = QSettings(settings_path, QSettings.Format.IniFormat)
+            with patch("questionnaire.window.QSettings", return_value=settings):
+                first_window = MainWindow(store)
+            self.assertEqual(first_window.forms.currentData(), second)
+            first_window.forms.setCurrentIndex(first_window.forms.findData(first))
+            first_window.close()
+            settings.sync()
+
+            restored = QSettings(settings_path, QSettings.Format.IniFormat)
+            with patch("questionnaire.window.QSettings", return_value=restored):
+                reopened = MainWindow(store)
+            try:
+                app.processEvents()
+                self.assertEqual(reopened.forms.currentData(), first)
+                self.assertIsNotNone(reopened.selected_form())
+                self.assertEqual(len(store.entries()), 2)
+            finally:
+                reopened.close()
+
     def test_palette_and_windows_caption_use_light_colors(self):
         if sys.platform != "win32":
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

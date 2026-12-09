@@ -47,7 +47,7 @@ jobs:
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP 'QuestionnaireTabulator install test'
           $log = Join-Path $env:RUNNER_TEMP 'questionnaire-setup.log'
-          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART',
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', '/TASKS=desktopicon',
             "/DIR=`"$installDir`"", "/LOG=`"$log`"")
           $setup = Start-Process -FilePath 'release\QuestionnaireTabulatorSetup-x64.exe' -ArgumentList $arguments -Wait -PassThru
           if ($setup.ExitCode -ne 0) {
@@ -57,6 +57,13 @@ jobs:
           $installed = Join-Path $installDir 'QuestionnaireTabulator.exe'
           if (!(Test-Path $installed) -or !(Test-Path (Join-Path $installDir 'unins000.exe'))) {
             throw 'The installer did not install the app and uninstaller.'
+          }
+          $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+          $shortcut = Join-Path $desktop '설문지 집계.lnk'
+          if (!(Test-Path $shortcut)) { throw 'The installer did not create the desktop shortcut.' }
+          $shell = New-Object -ComObject WScript.Shell
+          if ($shell.CreateShortcut($shortcut).TargetPath -ne $installed) {
+            throw 'The desktop shortcut does not point to the installed app.'
           }
           $env:QT_QPA_PLATFORM = 'offscreen'
           $app = Start-Process -FilePath $installed -ArgumentList '--smoke-test' -Wait -PassThru
