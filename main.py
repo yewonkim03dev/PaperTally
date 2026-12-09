@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from questionnaire.forms import FormStore
 from questionnaire.scans import file_scans, read_scan
+from questionnaire.theme import apply_light_theme
 from questionnaire.window import MainWindow
 
 STYLE = """
@@ -44,7 +45,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("QuestionnaireTabulator")
     app.setApplicationDisplayName("설문지 집계")
-    app.setStyle("Fusion")
+    apply_light_theme(app)
     app.setStyleSheet(STYLE)
     if "--smoke-test" in sys.argv:
         with TemporaryDirectory() as directory:

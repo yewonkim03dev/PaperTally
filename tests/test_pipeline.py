@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import struct
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -49,6 +50,44 @@ class SampleOCR:
 
 
 class PipelineTest(unittest.TestCase):
+    def test_usb_metadata_is_ignored_and_nested_scan_is_read(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            system_folder = root / "System Volume Information"
+            system_folder.mkdir()
+            fake_dib_header = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 53542, 0, 0, 0, 0, 0, 0)
+            (system_folder / "WPSettings.dat").write_bytes(fake_dib_header)
+            (root / "unknown.dat").write_bytes(fake_dib_header)
+            Image.fromarray(sample()).save(system_folder / "설문.pdf")
+            Image.fromarray(sample()).save(root / "설문.dib")
+            recycle_bin = root / "$RECYCLE.BIN"
+            recycle_bin.mkdir()
+            Image.fromarray(sample()).save(recycle_bin / "deleted.pdf")
+            (root / "broken.bmp").write_bytes(b"invalid bitmap")
+
+            scans, issues = folder_scans(root, lambda: False)
+            self.assertEqual([scan.format for scan in scans], ["DIB", "PDF"])
+            self.assertEqual([scan.path.name for scan in scans], ["설문.dib", "설문.pdf"])
+            self.assertEqual([issue.label for issue in issues], ["broken.bmp"])
+            for scan in scans:
+                self.assertGreater(read_scan(scan).size, 0)
+
+    def test_sideways_pdf_pages_match_an_upright_template(self):
+        reference = sample()
+        yes, no = Box(120, 350, 28, 31), Box(190, 350, 28, 31)
+        form = Form("양식", True, [Field("만족도", "single", [Option("예", yes), Option("아니요", no)])], reference)
+        marked = reference.copy()
+        mark(marked, no)
+        sideways = [Image.fromarray(cv2.rotate(marked, direction))
+                    for direction in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE)]
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "옆으로 스캔한 설문.pdf"
+            sideways[0].save(path, save_all=True, append_images=sideways[1:])
+            scans = file_scans(path)
+            report = process(form, scans, [], False, lambda: False, lambda *_: None)
+            self.assertEqual(len(report.pages), 2)
+            self.assertEqual(totals(report, 0), ([0, 2], 2, 0, 0))
+
     def test_copy_labels_to_existing_and_new_questions(self):
         first = Box(120, 350, 28, 31)
         second = Box(190, 350, 28, 31)

@@ -149,18 +149,26 @@ class Alignment:
         height, width = scan.shape
         ref_height, ref_width = self.reference.shape
         small_width, small_height = self.size
-        scan_to_small = np.diag([small_width / width, small_height / height, 1])
         small_to_ref = np.diag([ref_width / small_width, ref_height / small_height, 1])
-        small = cv2.resize(scan, self.size, interpolation=cv2.INTER_AREA)
-        transform = self.find_small(small)
-        if transform is not None:
-            return small_to_ref @ transform @ scan_to_small
-        # Duplex scans sometimes contain pages that are upside down.
-        transform = self.find_small(cv2.rotate(small, cv2.ROTATE_180))
-        if transform is None:
-            return None
-        flipped = np.array([[-1, 0, small_width - 1], [0, -1, small_height - 1], [0, 0, 1]])
-        return small_to_ref @ transform @ flipped @ scan_to_small
+        straight = (
+            (None, np.eye(3)),
+            (cv2.ROTATE_180, np.array([[-1, 0, width - 1], [0, -1, height - 1], [0, 0, 1]])),
+        )
+        sideways = (
+            (cv2.ROTATE_90_CLOCKWISE, np.array([[0, -1, height - 1], [1, 0, 0], [0, 0, 1]])),
+            (cv2.ROTATE_90_COUNTERCLOCKWISE, np.array([[0, 1, 0], [-1, 0, width - 1], [0, 0, 1]])),
+        )
+        same_orientation = (width > height) == (ref_width > ref_height)
+        orientations = straight + sideways if same_orientation else sideways + straight
+        for rotation, rotate_scan in orientations:
+            oriented = scan if rotation is None else cv2.rotate(scan, rotation)
+            oriented_height, oriented_width = oriented.shape
+            to_small = np.diag([small_width / oriented_width, small_height / oriented_height, 1])
+            small = cv2.resize(oriented, self.size, interpolation=cv2.INTER_AREA)
+            transform = self.find_small(small)
+            if transform is not None:
+                return small_to_ref @ transform @ to_small @ rotate_scan
+        return None
 
 
 def align(image: np.ndarray, transform: np.ndarray, form: Form) -> np.ndarray:

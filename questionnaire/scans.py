@@ -15,15 +15,17 @@ from pillow_heif import register_heif_opener
 register_heif_opener()
 IMAGE_EXTENSIONS = Image.registered_extensions()
 SCAN_FORMATS = (
-    "JPEG", "PNG", "TIFF", "HEIF", "WEBP", "AVIF", "BMP", "DIB", "GIF",
+    "JPEG", "PNG", "TIFF", "HEIF", "WEBP", "AVIF", "BMP", "GIF",
     "JPEG2000", "PPM", "PCX", "DCX", "PSD", "ICO", "ICNS", "DDS", "SGI", "SUN", "XBM",
 )
 IMAGE_FORMATS = tuple(driver for driver in SCAN_FORMATS if driver in Image.OPEN)
+EXTENSION_ONLY_FORMATS = {"DIB", "TGA"} & Image.OPEN.keys()
 SUFFIXES = {".pdf"} | {
     extension for extension, driver in IMAGE_EXTENSIONS.items()
-    if driver in IMAGE_FORMATS or driver in {"MPO", "TGA"}
+    if driver in IMAGE_FORMATS or driver in EXTENSION_ONLY_FORMATS or driver == "MPO"
 }
 MULTIPAGE_FORMATS = {"TIFF", "HEIF", "DCX"}
+USB_METADATA_FILES = {"wpsettings.dat", "indexervolumeguid", "desktop.ini", "thumbs.db"}
 MAX_SIDE = 2600
 
 
@@ -58,12 +60,14 @@ def folder_scans(folder: Path, stopping: Callable[[], bool]) -> tuple[list[Scan]
         issues.append(ScanIssue(str(error.filename or folder), str(error)))
 
     for root, directories, names in os.walk(folder, onerror=folder_error):
-        directories[:] = sorted(name for name in directories if not name.startswith("."))
+        directories[:] = sorted(name for name in directories
+                                if not name.startswith(".") and name.casefold() != "$recycle.bin")
         for name in sorted(names, key=str.casefold):
             if stopping():
                 return scans, issues
             path = Path(root) / name
-            if name.startswith(".") or path.is_symlink() or not path.is_file():
+            if (name.startswith(".") or name.casefold() in USB_METADATA_FILES
+                    or path.is_symlink() or not path.is_file()):
                 continue
             label = str(path.relative_to(folder))
             try:
@@ -82,9 +86,10 @@ def file_scans(path: Path, label: str | None = None) -> list[Scan]:
         if not header.lstrip(b" \t\n\r\x00").startswith(b"%PDF-"):
             source.seek(0)
             formats = IMAGE_FORMATS
-            # TGA has no dependable signature, so only try it for matching filenames.
-            if IMAGE_EXTENSIONS.get(path.suffix.lower()) == "TGA" and "TGA" in Image.OPEN:
-                formats += ("TGA",)
+            # DIB and TGA don't have dependable signatures for identifying arbitrary files.
+            hinted_format = IMAGE_EXTENSIONS.get(path.suffix.lower())
+            if hinted_format in EXTENSION_ONLY_FORMATS:
+                formats += (hinted_format,)
             with Image.open(source, formats=formats) as image:
                 kind = image.format
                 count = getattr(image, "n_frames", 1) if kind in MULTIPAGE_FORMATS else 1
