@@ -49,6 +49,18 @@ jobs:
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP 'QuestionnaireTabulator install test'
           $log = Join-Path $env:RUNNER_TEMP 'questionnaire-setup.log'
+          $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+          $shortcutName = $env:DESKTOP_SHORTCUT_NAME
+          $shortcut = Join-Path $desktop $shortcutName
+          $testShortcut = Join-Path $env:RUNNER_TEMP 'questionnaire-desktop.lnk'
+          $shortcutWriter = New-Object -ComObject WScript.Shell
+          $oldLink = $shortcutWriter.CreateShortcut($testShortcut)
+          $oldLink.TargetPath = (Resolve-Path -LiteralPath '.venv-build\Scripts\python.exe').ProviderPath
+          $oldLink.IconLocation = "$($oldLink.TargetPath),0"
+          $oldLink.Save()
+          [IO.Directory]::CreateDirectory($desktop) | Out-Null
+          Move-Item -LiteralPath $testShortcut -Destination $shortcut -Force
+
           $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', '/TASKS=desktopicon',
             "/DIR=`"$installDir`"", "/LOG=`"$log`"")
           $setup = Start-Process -FilePath 'release\QuestionnaireTabulatorSetup-x64.exe' -ArgumentList $arguments -Wait -PassThru
@@ -60,9 +72,6 @@ jobs:
           if (!(Test-Path $installed) -or !(Test-Path (Join-Path $installDir 'unins000.exe'))) {
             throw 'The installer did not install the app and uninstaller.'
           }
-          $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-          $shortcutName = $env:DESKTOP_SHORTCUT_NAME
-          $shortcut = Join-Path $desktop $shortcutName
           if (!(Test-Path $shortcut)) { throw 'The installer did not create the desktop shortcut.' }
           $shell = New-Object -ComObject Shell.Application
           $item = $shell.NameSpace($desktop).ParseName($shortcutName)
@@ -74,6 +83,16 @@ jobs:
           $expectedPath = (Resolve-Path -LiteralPath $installed).ProviderPath
           if ($actualPath -ne $expectedPath) {
             throw "The desktop shortcut target is '$actualPath', expected '$expectedPath'."
+          }
+          Copy-Item -LiteralPath $shortcut -Destination $testShortcut
+          $iconLocation = $shortcutWriter.CreateShortcut($testShortcut).IconLocation
+          $iconPath, $iconIndex = $iconLocation -split ',\s*(?=[^,]*$)', 2
+          $expectedIcon = (Resolve-Path -LiteralPath (Join-Path $installDir 'questionnaire.ico')).ProviderPath
+          if ($iconPath -ne $expectedIcon -or $iconIndex -ne '0') {
+            throw "The desktop shortcut icon is '$iconLocation', expected '$expectedIcon,0'."
+          }
+          if ((Get-FileHash -LiteralPath $iconPath).Hash -ne (Get-FileHash -LiteralPath 'assets\questionnaire.ico').Hash) {
+            throw 'The desktop shortcut icon file does not match the app icon.'
           }
           .\.venv-build\Scripts\python.exe scripts\verify_windows_icons.py $actualPath 'release\QuestionnaireTabulatorSetup-x64.exe'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
