@@ -20,6 +20,7 @@ class Scan:
     path: Path
     page: int
     label: str
+    camera: bool = False
 
     @property
     def title(self) -> str:
@@ -94,3 +95,47 @@ def encode_png(image: np.ndarray) -> bytes:
     if not success:
         raise ValueError("이미지를 저장할 수 없습니다.")
     return data.tobytes()
+
+
+def camera_page(
+    image: np.ndarray, reference_shape: tuple[int, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Find a visible paper border and return the rectified page and original-to-page transform."""
+    height, width = image.shape
+    factor = min(1, 1000 / max(width, height))
+    small = cv2.resize(image, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+    blurred = cv2.GaussianBlur(small, (5, 5), 0)
+    _, bright = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    edges = cv2.Canny(blurred, 45, 125)
+    for binary in (bright, edges):
+        contours, _ = cv2.findContours(binary, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:12]:
+            fraction = cv2.contourArea(contour) / small.size
+            if not 0.20 <= fraction <= 0.96:
+                continue
+            shape = cv2.approxPolyDP(contour, 0.023 * cv2.arcLength(contour, True), True)
+            if len(shape) != 4 or not cv2.isContourConvex(shape):
+                continue
+            points = shape.reshape(4, 2).astype(np.float32)
+            sums, differences = points.sum(axis=1), points[:, 1] - points[:, 0]
+            indices = [sums.argmin(), differences.argmin(), sums.argmax(), differences.argmax()]
+            if len(set(indices)) != 4:
+                continue
+            corners = points[indices] / factor
+            page_width = round(max(np.linalg.norm(corners[1] - corners[0]),
+                                   np.linalg.norm(corners[2] - corners[3])))
+            page_height = round(max(np.linalg.norm(corners[3] - corners[0]),
+                                    np.linalg.norm(corners[2] - corners[1])))
+            if min(page_width, page_height) < 100 or max(page_width, page_height) > 2.5 * min(page_width, page_height):
+                continue
+            if reference_shape is not None:
+                target_height, target_width = reference_shape
+                if (page_width > page_height) != (target_width > target_height):
+                    corners = np.roll(corners, -1, axis=0)
+                page_height, page_width = target_height, target_width
+            destination = np.float32([
+                [0, 0], [page_width - 1, 0], [page_width - 1, page_height - 1], [0, page_height - 1],
+            ])
+            transform = cv2.getPerspectiveTransform(corners, destination)
+            return cv2.warpPerspective(image, transform, (page_width, page_height)), transform
+    return image, None

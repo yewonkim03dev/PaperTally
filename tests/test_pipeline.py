@@ -11,7 +11,7 @@ from PIL import Image
 
 from questionnaire.forms import Box, Field, Form, FormStore, Option
 from questionnaire.recognition import process, totals
-from questionnaire.scans import folder_scans
+from questionnaire.scans import Scan, folder_scans
 from questionnaire.workbook import export
 
 
@@ -113,6 +113,24 @@ class PipelineTest(unittest.TestCase):
                 self.assertEqual(workbook["처리 상태"].max_row, 3)
             finally:
                 workbook.close()
+
+    def test_webcam_removes_background_and_rectifies_perspective(self):
+        image = sample()
+        first, second = Box(120, 350, 28, 31), Box(190, 350, 28, 31)
+        fields = [Field("만족도", "single", [Option("예", first), Option("아니오", second)])]
+        form = Form("카메라 테스트", True, fields, image)
+        written = image.copy()
+        mark(written, second)
+        source = np.float32([[0, 0], [639, 0], [639, 899], [0, 899]])
+        destination = np.float32([[356, 47], [897, 76], [925, 789], [284, 761]])
+        transform = cv2.getPerspectiveTransform(source, destination)
+        scene = cv2.warpPerspective(written, transform, (1280, 850), borderValue=70)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "촬영.jpg"
+            Image.fromarray(scene).save(path, quality=93)
+            report = process(form, [Scan(path, 0, "웹캠", camera=True)], [], False,
+                             lambda: False, lambda *_: None)
+            self.assertEqual(totals(report, 0), ([0, 1], 1, 0, 0))
 
     def test_cancellation_keeps_completed_pages(self):
         with TemporaryDirectory() as temp:

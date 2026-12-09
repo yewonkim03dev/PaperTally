@@ -8,7 +8,7 @@ import numpy as np
 
 from .forms import Field, Form
 from .handwriting import Handwriting, HandwritingError
-from .scans import Scan, ScanIssue, read_scan
+from .scans import Scan, ScanIssue, camera_page, read_scan
 
 
 @dataclass
@@ -135,7 +135,13 @@ class Alignment:
                 return transform
         return None
 
-    def find(self, scan: np.ndarray) -> np.ndarray | None:
+    def find(self, scan: np.ndarray, is_camera: bool = False) -> np.ndarray | None:
+        if is_camera:
+            cropped, to_page = camera_page(scan, self.reference.shape)
+            if to_page is not None:
+                transform = self.find(cropped)
+                if transform is not None:
+                    return transform @ to_page
         height, width = scan.shape
         ref_height, ref_width = self.reference.shape
         small_width, small_height = self.size
@@ -229,7 +235,7 @@ def process(
         transform = None
         try:
             original = read_scan(scan)
-            transform = registration.find(original)
+            transform = registration.find(original, scan.camera)
             if transform is None:
                 issue = "양식에 맞춰 정렬할 수 없습니다. 원본을 보고 응답을 확인하세요."
             else:

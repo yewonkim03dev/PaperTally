@@ -14,7 +14,7 @@ from .camera import CameraPane
 from .forms import Field, Form, FormStore
 from .recognition import Report, process
 from .review import Review
-from .scans import SUFFIXES, file_scans, folder_scans, read_scan
+from .scans import SUFFIXES, camera_page, file_scans, folder_scans, read_scan
 from .widgets import TemplateEditor, action, label
 
 
@@ -110,13 +110,12 @@ class MainWindow(QMainWindow):
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(26, 27, 26, 24)
-        layout.addWidget(label("USB 스캔본", "heading"))
+        layout.addWidget(label("스캔 폴더", "heading"))
         layout.addWidget(label(
             "같은 양식의 스캔을 모아 둔 폴더를 선택하세요. 하위 폴더와 PDF의 각 페이지도 자동으로 처리합니다.",
             "muted",
         ))
         layout.addSpacing(12)
-        layout.addWidget(label("스캔 폴더 경로", "section"))
         layout.addLayout(path)
         layout.addWidget(label("PDF, JPG, PNG, TIFF, BMP, WEBP", "muted"))
         layout.addSpacing(14)
@@ -204,7 +203,8 @@ class MainWindow(QMainWindow):
 
     def create_form_from_camera(self):
         try:
-            self.new_template(read_scan(self.camera.scans[-1]))
+            page, _ = camera_page(read_scan(self.camera.scans[-1]))
+            self.new_template(page)
         except Exception as error:
             QMessageBox.warning(self, "기준 이미지", str(error))
 

@@ -130,7 +130,7 @@ class CameraPane(QWidget):
     def save_capture(self, _id, filename):
         self.capturing = False
         self.sequence += 1
-        self.scans.append(Scan(Path(filename), 0, f"웹캠 {self.sequence:03d}"))
+        self.scans.append(Scan(Path(filename), 0, f"웹캠 {self.sequence:03d}", camera=True))
         self.status.setText(f"{len(self.scans)}장 촬영됨")
         self.update_controls()
 
