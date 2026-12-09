@@ -10,6 +10,10 @@ from .forms import Field, Form
 from .handwriting import Handwriting, HandwritingError
 from .scans import Scan, ScanIssue, camera_page, read_scan
 
+POSSIBLE_MARK_RATIO = 0.003
+CLEAR_MARK_RATIO = 0.008
+SUMMARY_STATUS_HEADERS = ("유효 응답", "무응답", "검토 필요")
+
 
 @dataclass
 class Answer:
@@ -173,13 +177,50 @@ def ink(image: np.ndarray, baseline: np.ndarray | None) -> float:
     return float(mask.mean())
 
 
+def mark_scores(image: np.ndarray, baseline: np.ndarray | None) -> tuple[float, float]:
+    height, width = image.shape
+    neighborhood = max(9, min(81, round(min(height, width) * 0.38) | 1))
+    mask = cv2.adaptiveThreshold(
+        image, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, neighborhood, 15,
+    )
+    if baseline is not None:
+        printed = cv2.adaptiveThreshold(
+            baseline, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, neighborhood, 11,
+        )
+        printed = cv2.dilate(printed, np.ones((5, 5), np.uint8))
+        mask[printed != 0] = 0
+
+    # Ignore the outer edges of the region, where printed grid lines often intrude.
+    inset_x, inset_y = max(1, round(width * 0.05)), max(1, round(height * 0.05))
+    interior = mask[inset_y:height - inset_y, inset_x:width - inset_x]
+    _, _, components, _ = cv2.connectedComponentsWithStats(interior, connectivity=8)
+    minimum_area = max(3, round(interior.size * 0.00012))
+    height, width = interior.shape
+    tolerance = max(1, round(min(height, width) * 0.025))
+    compact_area = spanning_area = 0
+    for left, top, span_x, span_y, area in components[1:]:
+        if area < minimum_area:
+            continue
+        # A hard shadow or a printed rule can run across the entire response area.
+        spans_width = left <= tolerance and left + span_x >= width - tolerance
+        spans_height = top <= tolerance and top + span_y >= height - tolerance
+        if spans_width or spans_height:
+            spanning_area += int(area)
+        else:
+            compact_area += int(area)
+    return compact_area / interior.size, spanning_area / interior.size
+
+
 def choice(field: Field, image: np.ndarray, baseline: np.ndarray | None) -> Answer:
     scores = [
-        ink(option.box.crop(image), option.box.crop(baseline) if baseline is not None else None)
+        mark_scores(option.box.crop(image), option.box.crop(baseline) if baseline is not None else None)
         for option in field.options
     ]
-    clear = tuple(index for index, score in enumerate(scores) if score >= 0.07)
-    possible = tuple(index for index, score in enumerate(scores) if score >= 0.022)
+    clear = tuple(index for index, (compact, _) in enumerate(scores) if compact >= CLEAR_MARK_RATIO)
+    possible = tuple(index for index, (compact, spanning) in enumerate(scores)
+                     if max(compact, spanning) >= POSSIBLE_MARK_RATIO)
+    if any(spanning >= POSSIBLE_MARK_RATIO for _, spanning in scores):
+        return Answer(picks=possible, pending=True, note="칸을 가로지르는 선이나 그림자가 있습니다. 원본을 확인하세요.")
     if possible != clear or (field.kind == "single" and len(clear) > 1):
         return Answer(picks=possible, pending=True, note="흐린 표시 또는 중복 표시를 확인하세요.")
     return Answer(picks=clear)
@@ -275,3 +316,17 @@ def totals(report: Report, index: int) -> tuple[list[int], int, int, int]:
         else:
             blank += 1
     return counts, valid, blank, pending
+
+
+def summary_table(report: Report) -> tuple[list[str], list[list[str | int | None]]]:
+    choice_fields = [
+        (index, question) for index, question in enumerate(report.form.fields) if question.kind != "text"
+    ]
+    labels = list(dict.fromkeys(option.name for _, question in choice_fields for option in question.options))
+    headers = ["문항", *labels, *SUMMARY_STATUS_HEADERS]
+    rows = []
+    for index, question in choice_fields:
+        counts, valid, blank, pending = totals(report, index)
+        by_label = {option.name: count for option, count in zip(question.options, counts)}
+        rows.append([question.name, *(by_label.get(label) for label in labels), valid, blank, pending])
+    return headers, rows

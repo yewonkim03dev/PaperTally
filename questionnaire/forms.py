@@ -26,7 +26,7 @@ class Box:
 @dataclass
 class Option:
     name: str
-    box: Box
+    box: Box | None = None
 
 
 @dataclass
@@ -43,6 +43,39 @@ class Form:
     fields: list[Field]
     reference: np.ndarray
     id: int | None = None
+
+    def add_question(self, kind: str = "single") -> Field:
+        names = {field.name.strip() for field in self.fields}
+        number = len(self.fields) + 1
+        while f"문항 {number}" in names:
+            number += 1
+        question = Field(f"문항 {number}", kind, [])
+        self.fields.append(question)
+        return question
+
+    def copy_choice_names(self, source: int, start: int, last: int) -> tuple[int, int]:
+        """Copy the source labels to an inclusive range of zero-based question indices."""
+        if not 0 <= source < len(self.fields) or not 0 <= start <= min(last, len(self.fields)):
+            raise ValueError("복사할 문항 범위를 확인하세요.")
+        original = self.fields[source]
+        names = [option.name.strip() for option in original.options]
+        if original.kind == "text" or not names or not all(names) or len(set(names)) != len(names):
+            raise ValueError("원본 객관식 문항에 서로 다른 선택지 이름을 입력하세요.")
+        while len(self.fields) <= last:
+            self.add_question(original.kind)
+        copied = skipped = 0
+        for index in range(start, last + 1):
+            if index == source:
+                continue
+            target = self.fields[index]
+            if target.kind == "text" or len(target.options) > len(names):
+                skipped += 1
+                continue
+            boxes = [option.box for option in target.options]
+            boxes.extend([None] * (len(names) - len(boxes)))
+            target.options = [Option(name, box) for name, box in zip(names, boxes)]
+            copied += 1
+        return copied, skipped
 
     def validate(self) -> None:
         if not self.name.strip() or not self.fields:
@@ -62,6 +95,8 @@ class Form:
                 raise ValueError(f"'{field.name}'의 선택지 이름을 확인하세요.")
             for option in field.options:
                 box = option.box
+                if box is None:
+                    raise ValueError(f"'{field.name}'의 '{option.name}' 응답 영역을 지정하세요.")
                 if not (0 <= box.x <= width - box.width and 0 <= box.y <= height - box.height
                         and min(box.width, box.height) >= 5):
                     raise ValueError(f"'{field.name}'의 응답 영역을 다시 지정하세요.")

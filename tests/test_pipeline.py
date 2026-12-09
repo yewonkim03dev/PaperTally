@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 from PIL import Image
 
 from questionnaire.forms import Box, Field, Form, FormStore, Option
-from questionnaire.recognition import process, totals
+from questionnaire.recognition import Answer, PageResult, Report, choice, process, summary_table, totals
 from questionnaire.scans import Scan, file_scans, folder_scans, read_scan
 from questionnaire.workbook import export
 
@@ -49,6 +49,117 @@ class SampleOCR:
 
 
 class PipelineTest(unittest.TestCase):
+    def test_copy_labels_to_existing_and_new_questions(self):
+        first = Box(120, 350, 28, 31)
+        second = Box(190, 350, 28, 31)
+        named = [Option("그렇다", first), Option("보통이다", second), Option("그렇지 않다", first)]
+        existing = Field("문항 2", "single", [Option(f"선택지 {i + 1}", box)
+                                            for i, box in enumerate((second, first, second))])
+        comment = Field("건의", "text", [Option("손글씨", first)])
+        demographics = Field("연령대", "single", [Option(str(age), first) for age in (50, 60, 70, 80)])
+        fields = [Field("문항 1", "single", named), existing, comment, demographics]
+        form = Form("설문", True, fields, sample())
+
+        self.assertEqual(form.copy_choice_names(0, 1, 5), (3, 2))
+        names = [option.name for option in named]
+        self.assertEqual([option.name for option in existing.options], names)
+        self.assertEqual([option.box for option in existing.options], [second, first, second])
+        self.assertEqual(comment.options, [Option("손글씨", first)])
+        self.assertEqual(len(demographics.options), 4)
+        self.assertEqual([field.name for field in form.fields[4:]], ["문항 5", "문항 6"])
+        self.assertEqual([option.name for option in form.fields[4].options], names)
+        self.assertTrue(all(option.box is None for option in form.fields[4].options))
+        with self.assertRaisesRegex(ValueError, "문항 5.*응답 영역"):
+            form.validate()
+        for question in form.fields[4:]:
+            for option in question.options:
+                option.box = second
+        with TemporaryDirectory() as temp:
+            store = FormStore(Path(temp) / "forms.sqlite3")
+            loaded = store.get(store.save(form))
+            self.assertEqual(loaded.fields[5].options, [Option(name, second) for name in names])
+
+    def test_thin_marks_are_read_under_uneven_lighting(self):
+        choices = [Option(name, Box(index * 270, 0, 270, 116))
+                   for index, name in enumerate(("그렇다", "보통이다", "그렇지 않다"))]
+        field = Field("문항", "single", choices)
+        light = np.interp(np.arange(810), [0, 270, 400, 540, 809], [155, 119, 122, 180, 190])
+        blank = np.tile(light.astype(np.uint8), (116, 1))
+        with_ring = blank.copy()
+        cv2.circle(with_ring, (115, 59), 22, 42, 3, cv2.LINE_AA)
+        answer = choice(field, with_ring, None)
+        self.assertEqual(answer.picks, (0,))
+        self.assertFalse(answer.pending)
+        self.assertEqual(choice(field, blank, None), Answer())
+
+        with_fill = blank.copy()
+        cv2.circle(with_fill, (411, 59), 37, 32, -1)
+        answer = choice(field, with_fill, None)
+        self.assertEqual(answer.picks, (1,))
+        self.assertFalse(answer.pending)
+
+    def test_marks_across_cell_sizes_and_lighting(self):
+        for width, height in ((26, 24), (82, 64), (270, 115), (128, 200)):
+            columns = [Box(width * index, 0, width, height) for index in range(3)]
+            field = Field("문항", "single", [Option(str(index), box) for index, box in enumerate(columns)])
+            y, x = np.mgrid[:height, :width]
+            flat = 190 + 18 * x / width + 6 * y / height
+            gradient = flat - 85 * np.exp(-((x / width - .45) ** 2 + (y / height - .55) ** 2) / .22)
+            penumbra = flat - 70 * np.clip((x / width - .23 - .31 * y / height) / .17, 0, 1)
+            center = width // 2, height // 2
+            radius = max(3, round(min(width, height) * .18))
+            stroke = max(1, round(min(width, height) * .029))
+            for lighting in (flat, gradient, penumbra):
+                blank = np.tile(lighting.astype(np.uint8), (1, 3))
+                self.assertEqual(choice(field, blank, None), Answer())
+                for index, shape in enumerate(("ring", "check", "cross", "filled")):
+                    with self.subTest(size=(width, height), shape=shape, lighting=lighting[0, 0]):
+                        image = blank.copy()
+                        selected = index % 3
+                        cell = columns[selected].crop(image)
+                        tone = int(cell[center[1], center[0]]) - 65
+                        x0, y0 = center
+                        if shape in ("ring", "filled"):
+                            thickness = -1 if shape == "filled" else stroke
+                            cv2.circle(cell, center, radius, tone, thickness, cv2.LINE_AA)
+                        elif shape == "check":
+                            points = np.int32([(x0 - radius, y0), (x0 - radius // 3, y0 + radius // 2),
+                                               (x0 + radius, y0 - radius)])
+                            cv2.polylines(cell, [points], False, tone, stroke, cv2.LINE_AA)
+                        else:
+                            cv2.line(cell, (x0 - radius, y0 - radius), (x0 + radius, y0 + radius),
+                                     tone, stroke, cv2.LINE_AA)
+                            cv2.line(cell, (x0 + radius, y0 - radius), (x0 - radius, y0 + radius),
+                                     tone, stroke, cv2.LINE_AA)
+                        self.assertEqual(choice(field, image, None), Answer(picks=(selected,)))
+
+            shadowed = np.tile(flat.astype(np.uint8), (1, 3))
+            columns[1].crop(shadowed)[x / width > .34 + .31 * y / height] -= 70
+            shadow_answer = choice(field, shadowed, None)
+            self.assertTrue(shadow_answer.pending)
+            self.assertIn("그림자", shadow_answer.note)
+
+    def test_summary_counts_share_columns_for_matching_choice_names(self):
+        box = Box(120, 350, 28, 31)
+        fields = [
+            Field("1", "single", [Option("그렇다", box), Option("보통이다", box)]),
+            Field("2", "multi", [Option("보통이다", box), Option("그렇다", box)]),
+            Field("성별", "single", [Option("남성", box), Option("여성", box)]),
+        ]
+        form = Form("설문", False, fields, sample())
+        scan = Scan(Path("test.png"), 0, "test.png")
+        report = Report(form, [
+            PageResult(scan, [Answer(picks=(0,)), Answer(picks=(0, 1)), Answer(picks=(1,))]),
+            PageResult(scan, [Answer(picks=(1,), pending=True), Answer(), Answer(picks=(0,))]),
+        ])
+        headers, rows = summary_table(report)
+        self.assertEqual(headers, ["문항", "그렇다", "보통이다", "남성", "여성", "유효 응답", "무응답", "검토 필요"])
+        self.assertEqual(rows, [
+            ["1", 1, 0, None, None, 1, 0, 1],
+            ["2", 1, 1, None, None, 1, 1, 0],
+            ["성별", None, None, 1, 1, 2, 0, 0],
+        ])
+
     def test_heic_and_mixed_scan_formats_are_detected_from_contents(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -139,6 +250,11 @@ class PipelineTest(unittest.TestCase):
             export(output, report)
             workbook = load_workbook(output)
             try:
+                self.assertEqual(workbook.active.title, "객관식 요약")
+                self.assertEqual([cell.value for cell in workbook.active[2]], ["=객관식", 0, 1, 1, 1, 2])
+                self.assertEqual(workbook.active["A2"].data_type, "s")
+                self.assertEqual(workbook.active["D1"].border.left.style, "medium")
+                self.assertEqual(workbook.active["D2"].border.left.style, "medium")
                 self.assertEqual(workbook["객관식 집계"]["B2"].data_type, "s")
                 self.assertEqual(workbook["객관식 집계"]["D3"].value, 1)
                 result = workbook["페이지별 응답"]

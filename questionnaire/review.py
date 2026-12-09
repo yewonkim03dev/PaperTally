@@ -3,16 +3,44 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHeaderView, QHBoxLayout, QListWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHeaderView, QHBoxLayout, QListWidget,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget,
     QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .recognition import Report, align, totals
+from .recognition import SUMMARY_STATUS_HEADERS, Report, align, summary_table
 from .scans import read_scan
 from .widgets import Canvas, action, label
 from .workbook import export
+
+
+class SummaryTable(QTableWidget):
+    def __init__(self):
+        super().__init__()
+        self.divider = QFrame(self)
+        self.divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.divider.setStyleSheet("background-color: #456a61; border: none;")
+        self.divider.hide()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        status_column = self.columnCount() - len(SUMMARY_STATUS_HEADERS)
+        if not self.rowCount() or status_column < 1:
+            self.divider.hide()
+            return
+        viewport = self.viewport().geometry()
+        column_x = self.columnViewportPosition(status_column)
+        last = self.rowCount() - 1
+        bottom = min(viewport.height(), self.rowViewportPosition(last) + self.rowHeight(last))
+        if not 0 < column_x < viewport.width() or bottom <= 0:
+            self.divider.hide()
+            return
+        top = self.horizontalHeader().y()
+        self.divider.setGeometry(viewport.x() + column_x - 1, top, 3, viewport.y() + bottom - top)
+        self.divider.show()
+        self.divider.raise_()
 
 
 class Review(QWidget):
@@ -69,13 +97,11 @@ class Review(QWidget):
         split.setSizes([220, 590, 340])
         split.setStretchFactor(1, 1)
 
-        self.summary = QTableWidget(0, 7)
-        self.summary.setHorizontalHeaderLabels(
-            ["문항", "선택지", "건수", "유효 응답 비율", "유효 응답", "무응답", "검토 필요"]
-        )
+        self.summary = SummaryTable()
         self.summary.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.summary.verticalHeader().setVisible(False)
         self.summary.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.summary.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.summary.horizontalHeader().setMinimumSectionSize(105)
         self.problems = QListWidget()
         self.views = QTabWidget()
         self.views.addTab(split, "페이지 검토")
@@ -107,25 +133,32 @@ class Review(QWidget):
         if report.cancelled:
             self.problems.addItem("작업이 중지되었습니다. 처리된 페이지만 표시합니다.")
         self.refresh_summary()
-        self.views.setCurrentIndex(0 if self.pages.count() else 2 if self.problems.count() else 1)
+        if self.only_pending.isChecked() or (report.pages and not self.summary.rowCount()):
+            self.views.setCurrentIndex(0)
+        elif not report.pages and self.problems.count():
+            self.views.setCurrentIndex(2)
+        else:
+            self.views.setCurrentIndex(1)
         self.export_button.setEnabled(True)
         self.changed.emit()
 
     def refresh_summary(self):
         report = self.report
-        rows = []
-        for index, field in enumerate(report.form.fields):
-            if field.kind != "text":
-                counts, valid, blank, pending = totals(report, index)
-                for option, count in zip(field.options, counts):
-                    ratio = f"{count / valid:.1%}" if valid else "–"
-                    rows.append((field.name, option.name, count, ratio, valid, blank, pending))
+        headers, rows = summary_table(report)
+        self.summary.setColumnCount(len(headers))
+        self.summary.setHorizontalHeaderLabels(headers)
+        self.summary.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.summary.setRowCount(len(rows))
+        status_column = len(headers) - len(SUMMARY_STATUS_HEADERS)
+        for column in range(status_column, len(headers)):
+            self.summary.horizontalHeaderItem(column).setBackground(QColor("#dfeae8"))
         for y, row in enumerate(rows):
             for x, value in enumerate(row):
-                cell = QTableWidgetItem(str(value))
-                if x >= 2:
+                cell = QTableWidgetItem("–" if value is None else str(value))
+                if x:
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if x >= status_column:
+                    cell.setBackground(QColor("#edf4f2"))
                 self.summary.setItem(y, x, cell)
         pending = sum(page.pending for page in report.pages)
         status = f"{report.form.name}   ·   처리 {len(report.pages)}쪽   ·   검토 필요 {pending}쪽"
