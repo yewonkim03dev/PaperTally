@@ -6,8 +6,11 @@ from ctypes import wintypes
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QLineEdit, QMainWindow, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget,
+)
 
+from main import STYLE
 from questionnaire.theme import TEXT_COLOR, WINDOW_COLOR, apply_light_theme
 
 
@@ -22,17 +25,32 @@ class ThemeTest(unittest.TestCase):
         app.setPalette(dark)
 
         apply_light_theme(app)
+        app.setStyleSheet(STYLE)
         palette = app.palette()
         self.assertEqual(palette.color(QPalette.ColorRole.Window).name(), WINDOW_COLOR)
         self.assertEqual(palette.color(QPalette.ColorRole.Base).name(), "#ffffff")
         self.assertEqual(palette.color(QPalette.ColorRole.WindowText).name(), TEXT_COLOR)
 
-        if app.platformName() == "windows":
-            self.assertEqual(app.styleHints().colorScheme(), Qt.ColorScheme.Light)
-            window = QMainWindow()
-            window.show()
-            app.processEvents()
-            try:
+        window = QMainWindow()
+        content = QWidget()
+        window.setCentralWidget(content)
+        layout = QVBoxLayout(content)
+        inputs = (QLineEdit(), QPlainTextEdit(), QComboBox(), QSpinBox())
+        inputs[2].setEditable(True)
+        for widget in inputs:
+            layout.addWidget(widget)
+        window.resize(430, 330)
+        window.show()
+        app.processEvents()
+        try:
+            for widget in inputs:
+                with self.subTest(input_type=type(widget).__name__):
+                    rendered = widget.grab().toImage()
+                    color = rendered.pixelColor(rendered.width() // 2, rendered.height() // 2)
+                    self.assertGreater(color.lightness(), 220)
+
+            if app.platformName() == "windows":
+                self.assertEqual(app.styleHints().colorScheme(), Qt.ColorScheme.Light)
                 get_attribute = ctypes.WinDLL("dwmapi").DwmGetWindowAttribute
                 get_attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
                 get_attribute.restype = ctypes.c_long
@@ -42,8 +60,8 @@ class ThemeTest(unittest.TestCase):
                         status = get_attribute(int(window.winId()), attribute, ctypes.byref(color), ctypes.sizeof(color))
                         if status == 0:
                             self.assertEqual(color.value, expected)
-            finally:
-                window.close()
+        finally:
+            window.close()
 
 
 if __name__ == "__main__":

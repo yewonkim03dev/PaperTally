@@ -21,7 +21,7 @@ QLabel[role="title"] { font-size: 26px; font-weight: 700; color: #193b34; }
 QLabel[role="heading"] { font-size: 21px; font-weight: 650; }
 QLabel[role="section"] { font-weight: 650; }
 QLabel[role="muted"] { color: #4c6760; }
-QLineEdit, QComboBox, QPlainTextEdit, QListWidget, QTableWidget {
+QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit, QListWidget, QTableWidget {
     background: #fff; border: 1px solid #bacdc5; border-radius: 5px; padding: 5px;
     selection-background-color: #1d6e60; selection-color: #fff;
 }
