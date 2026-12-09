@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 from PySide6.QtCore import QStandardPaths
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from questionnaire.forms import FormStore
@@ -45,6 +46,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("QuestionnaireTabulator")
     app.setApplicationDisplayName("설문지 집계")
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "questionnaire.ico")))
     apply_light_theme(app)
     app.setStyleSheet(STYLE)
     if "--smoke-test" in sys.argv:
@@ -57,6 +59,8 @@ def main() -> int:
                 if read_scan(scan).shape != (96, 96):
                     return 1
             window = MainWindow(FormStore(root / "forms.sqlite3"))
+            if window.windowIcon().pixmap(16, 16).isNull():
+                return 1
             window.show()
             app.processEvents()
             return 0 if window.close() else 1

@@ -6,7 +6,7 @@ import numpy as np
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGraphicsScene, QGraphicsView,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGraphicsScene, QGraphicsView,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QRubberBand, QSpinBox,
     QSplitter, QVBoxLayout, QWidget,
 )
@@ -144,13 +144,18 @@ class TemplateEditor(QDialog):
                              ("주관식 · 한글 손글씨", "text")]:
             self.kind.addItem(title, value)
         self.options = QListWidget()
+        self.options.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.options.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.options.setDragDropOverwriteMode(False)
         self.option_name = QLineEdit()
         self.option_name.setPlaceholderText("선택지 이름")
         self.canvas = Canvas(editable=True)
         self.canvas.show_image(self.form.reference)
         self.instruction = label("", "muted")
         self.editor = QWidget()
-        self.remove_option = QPushButton("영역 삭제")
+        self.redraw_option = QPushButton("영역 다시 지정")
+        self.redraw_option.setCheckable(True)
+        self.remove_option = QPushButton("선택지 삭제")
         self.copy_button = QPushButton("선택지 복사…")
         self.copy_status = label("", "muted")
         self.copy_status.hide()
@@ -177,7 +182,10 @@ class TemplateEditor(QDialog):
         edit.addWidget(self.instruction)
         edit.addWidget(self.options, 1)
         edit.addWidget(self.option_name)
-        edit.addWidget(self.remove_option)
+        option_buttons = QHBoxLayout()
+        option_buttons.addWidget(self.redraw_option)
+        option_buttons.addWidget(self.remove_option)
+        edit.addLayout(option_buttons)
         side.addWidget(self.editor, 1)
         sidebar = QWidget()
         sidebar.setMinimumWidth(320)
@@ -213,6 +221,7 @@ class TemplateEditor(QDialog):
 
         self.fields.currentRowChanged.connect(self.load_field)
         self.options.currentRowChanged.connect(self.show_option)
+        self.options.model().rowsMoved.connect(self.move_options)
         self.canvas.box_drawn.connect(self.add_box)
         self.field_name.textEdited.connect(self.rename_field)
         self.option_name.textEdited.connect(self.rename_option)
@@ -220,6 +229,7 @@ class TemplateEditor(QDialog):
         add_field.clicked.connect(self.add_field)
         remove_field.clicked.connect(self.delete_field)
         self.copy_button.clicked.connect(self.copy_choices)
+        self.redraw_option.toggled.connect(self.update_draw_hint)
         self.remove_option.clicked.connect(self.delete_option)
         self.fields.addItems([field.name for field in self.form.fields])
         self.fields.setCurrentRow(0)
@@ -286,19 +296,16 @@ class TemplateEditor(QDialog):
         field = self.field()
         handwriting = field is not None and field.kind == "text"
         self.copy_button.setEnabled(bool(field and field.options and not handwriting))
+        self.options.setDragEnabled(bool(field and not handwriting and len(field.options) > 1))
         if field and selected < 0:
             selected = next((number for number, option in enumerate(field.options) if option.box is None), -1)
-        if handwriting:
-            message = "오른쪽 이미지에서 손글씨 답변이 들어갈 칸 전체를 드래그하세요."
-        elif field and any(option.box is None for option in field.options):
-            message = "영역 미지정 선택지에 맞춰 오른쪽 이미지에서 체크하는 부분을 드래그하세요."
-        else:
-            message = "선택지마다 체크하는 부분의 안쪽을 드래그하고 이름을 입력하세요."
-        self.instruction.setText(message)
         self.options.blockSignals(True)
         self.options.clear()
         if field:
             self.options.addItems([self.option_label(number, option) for number, option in enumerate(field.options)])
+            for row in range(self.options.count()):
+                item = self.options.item(row)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
         self.options.setCurrentRow(selected)
         self.options.blockSignals(False)
         self.show_option(selected)
@@ -307,11 +314,40 @@ class TemplateEditor(QDialog):
         field = self.field()
         options = field.options if field else []
         current = options[index] if 0 <= index < len(options) else None
+        self.redraw_option.setChecked(False)
+        self.redraw_option.setEnabled(bool(current and current.box and (field.kind != "text" or len(options) == 1)))
         self.option_name.setEnabled(current is not None and field.kind != "text")
         self.option_name.setText(current.name if current else "")
+        self.remove_option.setText("영역 삭제" if field and field.kind == "text" else "선택지 삭제")
         self.remove_option.setEnabled(current is not None)
         self.canvas.set_boxes([(option.box, number == index) for number, option in enumerate(options)
                                if option.box is not None])
+        self.update_draw_hint()
+
+    def update_draw_hint(self):
+        replacing = self.redraw_option.isChecked()
+        self.redraw_option.setText("재지정 취소" if replacing else "영역 다시 지정")
+        field = self.field()
+        if replacing:
+            message = "선택한 응답의 새 영역을 오른쪽 이미지에서 드래그하세요."
+        elif field and field.kind == "text":
+            message = "오른쪽 이미지에서 손글씨 답변이 들어갈 칸 전체를 드래그하세요."
+        elif field and any(option.box is None for option in field.options):
+            message = "영역 미지정 선택지에 맞춰 오른쪽 이미지에서 표시할 부분을 드래그하세요."
+        else:
+            message = "이미지에서 드래그하여 선택지를 추가하세요. 목록에서 끌어 순서를 바꿀 수 있습니다."
+        self.instruction.setText(message)
+
+    def move_options(self, _parent, first, last, _destination, destination_row):
+        options = self.field().options
+        moved = options[first:last + 1]
+        del options[first:last + 1]
+        index = destination_row - len(moved) if destination_row > first else destination_row
+        options[index:index] = moved
+        for row, option in enumerate(options):
+            self.options.item(row).setText(self.option_label(row, option))
+        self.options.setCurrentRow(index)
+        self.show_option(index)
 
     def add_field(self):
         question = self.form.add_question()
@@ -339,11 +375,15 @@ class TemplateEditor(QDialog):
         field = self.field()
         if field is None:
             return
+        selected = self.options.currentRow()
+        if self.redraw_option.isChecked() and selected >= 0:
+            field.options[selected].box = box
+            self.reload_options(selected)
+            return
         if field.kind == "text":
             field.options[:] = [Option("손글씨", box)]
             self.reload_options(0)
         else:
-            selected = self.options.currentRow()
             pending = [index for index, option in enumerate(field.options) if option.box is None]
             if pending:
                 index = selected if selected in pending else pending[0]

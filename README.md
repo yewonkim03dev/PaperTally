@@ -12,6 +12,7 @@ USB 스캔본이나 웹캠 사진을 Windows에서 집계하는 데스크톱 앱
 2. 빈 양식일 때만 **기준 이미지가 미작성 원본입니다**를 선택합니다.
 3. 문항 유형을 선택합니다. 객관식은 선택지마다 펜으로 표시하는 안쪽을 드래그합니다. 손글씨는 답변이 들어가는 칸 전체를 드래그합니다. 등록한 양식은 다음 실행에서도 선택할 수 있습니다.
 4. 같은 선택지를 여러 문항에서 쓰면 원본 문항을 선택하고 **선택지 복사…**에서 시작과 마지막 문항 번호를 입력합니다. 기존 응답 영역은 유지됩니다. 새 문항에서는 복사된 선택지의 응답 영역을 순서대로 드래그합니다.
+5. 영역을 바꿀 선택지를 클릭하고 **영역 다시 지정**을 누른 뒤 이미지에서 새 영역을 드래그합니다. 선택지 목록에서 항목을 위아래로 끌면 이름과 영역이 함께 이동합니다. **양식 저장**을 눌러 반영합니다.
 
 ### 양식 관리
 
@@ -63,3 +64,5 @@ git push origin main
 GitHub Actions가 Windows 설치 파일을 빌드하고, 설치 후 실행 검증을 통과하면 [GitHub Releases](https://github.com/yewonkim03dev/Questionnaire-Tabulator/releases)에 `QuestionnaireTabulatorSetup-x64.exe`를 올립니다. 릴리스 태그는 [설치 스크립트](installer/QuestionnaireTabulator.iss)의 `MyAppVersion`에서 가져옵니다. 다음 버전을 배포할 때는 이 값을 올려 커밋하세요.
 
 `[distribution_test]`가 들어간 커밋은 빌드, 설치 실행 검증, 배포할 파일과 버전 확인까지 실행합니다. 일반 푸시는 Windows 빌드와 Actions 산출물 업로드까지 실행합니다.
+
+앱 아이콘은 [Lucide의 Clipboard List](https://lucide.dev/icons/clipboard-list)를 사용합니다. [라이선스](assets/lucide-license.txt)는 앱과 함께 배포합니다.

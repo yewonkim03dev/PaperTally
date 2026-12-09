@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Clipboard glyph adapted from Lucide clipboard-list. See lucide-license.txt. -->
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#278674" />
+      <stop offset="1" stop-color="#0e514b" />
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#background)" />
+  <g transform="translate(7.4 7.4) scale(2.05)" fill="none" stroke="#fff" stroke-width="2.2"
+     stroke-linecap="round" stroke-linejoin="round">
+    <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
+    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+    <path d="M12 11h4m-4 5h4M8 11h.01M8 16h.01" />
+  </g>
+</svg>

@@ -11,6 +11,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\release
 OutputBaseFilename=QuestionnaireTabulatorSetup-x64
+SetupIconFile=..\assets\questionnaire.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
