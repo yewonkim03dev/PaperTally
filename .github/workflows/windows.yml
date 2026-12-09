@@ -43,7 +43,7 @@ jobs:
         shell: cmd
         run: .venv-build\Scripts\python.exe -m unittest discover -s tests -v
       - name: Install the EXE and start the installed app
-        shell: pwsh
+        shell: powershell
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP 'QuestionnaireTabulator install test'
           $log = Join-Path $env:RUNNER_TEMP 'questionnaire-setup.log'
@@ -59,14 +59,22 @@ jobs:
             throw 'The installer did not install the app and uninstaller.'
           }
           $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-          $shortcut = Join-Path $desktop '설문지 집계.lnk'
+          $shortcutName = '설문지 집계.lnk'
+          $shortcut = Join-Path $desktop $shortcutName
           if (!(Test-Path $shortcut)) { throw 'The installer did not create the desktop shortcut.' }
-          $shell = New-Object -ComObject WScript.Shell
-          if ($shell.CreateShortcut($shortcut).TargetPath -ne $installed) {
-            throw 'The desktop shortcut does not point to the installed app.'
+          $shell = New-Object -ComObject Shell.Application
+          $item = $shell.NameSpace($desktop).ParseName($shortcutName)
+          $target = $item.GetLink.Path
+          if (!$target -or !(Test-Path -LiteralPath $target -PathType Leaf)) {
+            throw "The desktop shortcut points to a missing file. Target: '$target'"
+          }
+          $actualPath = (Resolve-Path -LiteralPath $target).ProviderPath
+          $expectedPath = (Resolve-Path -LiteralPath $installed).ProviderPath
+          if ($actualPath -ne $expectedPath) {
+            throw "The desktop shortcut target is '$actualPath', expected '$expectedPath'."
           }
           $env:QT_QPA_PLATFORM = 'offscreen'
-          $app = Start-Process -FilePath $installed -ArgumentList '--smoke-test' -Wait -PassThru
+          $app = Start-Process -FilePath $actualPath -ArgumentList '--smoke-test' -Wait -PassThru
           if ($app.ExitCode -ne 0) { exit $app.ExitCode }
       - uses: actions/upload-artifact@v7
         with:
