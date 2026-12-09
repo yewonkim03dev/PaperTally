@@ -11,7 +11,7 @@ from openpyxl import load_workbook
 from PIL import Image
 
 from questionnaire.forms import Box, Field, Form, FormStore, Option
-from questionnaire.recognition import Answer, PageResult, Report, choice, process, summary_table, totals
+from questionnaire.recognition import Answer, PageResult, Report, choice, process, summary_sections, totals
 from questionnaire.scans import Scan, file_scans, folder_scans, read_scan
 from questionnaire.workbook import export
 
@@ -50,6 +50,37 @@ class SampleOCR:
 
 
 class PipelineTest(unittest.TestCase):
+    def test_wide_checkbox_regions_exclude_print_from_a_filled_reference(self):
+        original = sample()
+        original[325:438] = 242
+        boxes = [Box(index * 200 + 28, 330, 140, 100) for index in range(3)]
+        for index, region in enumerate(boxes):
+            x, y = region.x + 38 + index * 2, 370 - index * 2
+            cv2.rectangle(original, (x, y), (x + 23, y + 23), 35, 2)
+            cv2.putText(original, f"Option {index + 1}", (x + 31, y + 17),
+                        cv2.FONT_HERSHEY_SIMPLEX, .62, 45, 1, cv2.LINE_AA)
+
+        def with_mark(index):
+            page = original.copy()
+            x, y = boxes[index].x + 38 + index * 2, 370 - index * 2
+            points = np.int32([(x - 8, y + 3), (x + 8, y + 17), (x + 29, y - 16)])
+            cv2.polylines(page, [points], False, 52, 3, cv2.LINE_AA)
+            return page
+
+        field = Field("만족도", "single", [Option(str(i + 1), box) for i, box in enumerate(boxes)])
+        form = Form("작성된 기준", False, [field], with_mark(0))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            circled = original.copy()
+            box = boxes[1]
+            cv2.circle(circled, (box.x + 52, 380), 23, 40, 2, cv2.LINE_AA)
+            for index, page in enumerate((with_mark(0), with_mark(2), original, circled)):
+                Image.fromarray(page).save(root / f"{index}.png")
+            scans, issues = folder_scans(root, lambda: False)
+            report = process(form, scans, issues, False, lambda: False, lambda *_: None)
+            self.assertEqual([page.answers[0].picks for page in report.pages], [(0,), (2,), (), (1,)])
+            self.assertFalse(any(page.pending for page in report.pages))
+
     def test_usb_metadata_is_ignored_and_nested_scan_is_read(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -178,7 +209,7 @@ class PipelineTest(unittest.TestCase):
             self.assertTrue(shadow_answer.pending)
             self.assertIn("그림자", shadow_answer.note)
 
-    def test_summary_counts_share_columns_for_matching_choice_names(self):
+    def test_summary_groups_matching_choice_names_and_separates_other_questions(self):
         box = Box(120, 350, 28, 31)
         fields = [
             Field("1", "single", [Option("그렇다", box), Option("보통이다", box)]),
@@ -191,13 +222,23 @@ class PipelineTest(unittest.TestCase):
             PageResult(scan, [Answer(picks=(0,)), Answer(picks=(0, 1)), Answer(picks=(1,))]),
             PageResult(scan, [Answer(picks=(1,), pending=True), Answer(), Answer(picks=(0,))]),
         ])
-        headers, rows = summary_table(report)
-        self.assertEqual(headers, ["문항", "그렇다", "보통이다", "남성", "여성", "유효 응답", "무응답", "검토 필요"])
-        self.assertEqual(rows, [
-            ["1", 1, 0, None, None, 1, 0, 1],
-            ["2", 1, 1, None, None, 1, 1, 0],
-            ["성별", None, None, 1, 1, 2, 0, 0],
+        status = ["유효 응답", "무응답", "검토 필요"]
+        sections = summary_sections(report)
+        self.assertEqual(sections, [
+            (["문항", "그렇다", "보통이다", *status], [["1", 1, 0, 1, 0, 1], ["2", 1, 1, 1, 1, 0]]),
+            (["문항", "남성", "여성", *status], [["성별", 1, 1, 2, 0, 0]]),
         ])
+        with TemporaryDirectory() as temp:
+            output = Path(temp) / "선택지 유형별.xlsx"
+            export(output, report)
+            book = load_workbook(output)
+            try:
+                self.assertEqual(book.active["B1"].value, "그렇다")
+                self.assertIsNone(book.active["B4"].value)
+                self.assertEqual(book.active["B5"].value, "남성")
+                self.assertEqual(book.active["C6"].value, 1)
+            finally:
+                book.close()
 
     def test_heic_and_mixed_scan_formats_are_detected_from_contents(self):
         with TemporaryDirectory() as temp:

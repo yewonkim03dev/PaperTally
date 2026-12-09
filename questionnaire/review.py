@@ -6,19 +6,42 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHeaderView, QHBoxLayout, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget,
+    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QStackedWidget,
     QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .recognition import SUMMARY_STATUS_HEADERS, Report, align, summary_table
+from .recognition import SUMMARY_STATUS_HEADERS, Report, align, summary_sections
 from .scans import read_scan
 from .widgets import Canvas, action, label
 from .workbook import export
 
 
 class SummaryTable(QTableWidget):
-    def __init__(self):
+    def __init__(self, headers, rows):
         super().__init__()
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.verticalHeader().setVisible(False)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setMinimumSectionSize(105)
+        self.setColumnCount(len(headers))
+        self.setHorizontalHeaderLabels(headers)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.setRowCount(len(rows))
+        status_column = len(headers) - len(SUMMARY_STATUS_HEADERS)
+        for column in range(status_column, len(headers)):
+            self.horizontalHeaderItem(column).setBackground(QColor("#dfeae8"))
+        for y, row in enumerate(rows):
+            for x, value in enumerate(row):
+                cell = QTableWidgetItem(str(value))
+                if x:
+                    cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if x >= status_column:
+                    cell.setBackground(QColor("#edf4f2"))
+                self.setItem(y, x, cell)
+        self.setFixedHeight(header.sizeHint().height() + self.verticalHeader().length()
+                            + self.horizontalScrollBar().sizeHint().height() + 14)
         self.divider = QFrame(self)
         self.divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.divider.setStyleSheet("background-color: #456a61; border: none;")
@@ -97,11 +120,9 @@ class Review(QWidget):
         split.setSizes([220, 590, 340])
         split.setStretchFactor(1, 1)
 
-        self.summary = SummaryTable()
-        self.summary.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.summary.verticalHeader().setVisible(False)
-        self.summary.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.summary.horizontalHeader().setMinimumSectionSize(105)
+        self.summary = QScrollArea()
+        self.summary.setWidgetResizable(True)
+        self.summary.setFrameShape(QFrame.Shape.NoFrame)
         self.problems = QListWidget()
         self.views = QTabWidget()
         self.views.addTab(split, "페이지 검토")
@@ -132,8 +153,8 @@ class Review(QWidget):
         self.problems.addItems([f"{page.scan.title}   {page.issue}" for page in report.pages if page.issue])
         if report.cancelled:
             self.problems.addItem("작업이 중지되었습니다. 처리된 페이지만 표시합니다.")
-        self.refresh_summary()
-        if self.only_pending.isChecked() or (report.pages and not self.summary.rowCount()):
+        has_choices = self.refresh_summary()
+        if self.only_pending.isChecked() or (report.pages and not has_choices):
             self.views.setCurrentIndex(0)
         elif not report.pages and self.problems.count():
             self.views.setCurrentIndex(2)
@@ -142,29 +163,26 @@ class Review(QWidget):
         self.export_button.setEnabled(True)
         self.changed.emit()
 
-    def refresh_summary(self):
+    def refresh_summary(self) -> bool:
         report = self.report
-        headers, rows = summary_table(report)
-        self.summary.setColumnCount(len(headers))
-        self.summary.setHorizontalHeaderLabels(headers)
-        self.summary.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.summary.setRowCount(len(rows))
-        status_column = len(headers) - len(SUMMARY_STATUS_HEADERS)
-        for column in range(status_column, len(headers)):
-            self.summary.horizontalHeaderItem(column).setBackground(QColor("#dfeae8"))
-        for y, row in enumerate(rows):
-            for x, value in enumerate(row):
-                cell = QTableWidgetItem("–" if value is None else str(value))
-                if x:
-                    cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if x >= status_column:
-                    cell.setBackground(QColor("#edf4f2"))
-                self.summary.setItem(y, x, cell)
+        sections = summary_sections(report)
+        scrollbar = self.summary.verticalScrollBar()
+        previous_scroll = scrollbar.value()
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(4, 5, 4, 5)
+        layout.setSpacing(10)
+        for headers, rows in sections:
+            layout.addWidget(SummaryTable(headers, rows))
+        layout.addStretch()
+        self.summary.setWidget(content)
+        scrollbar.setValue(previous_scroll)
         pending = sum(page.pending for page in report.pages)
         status = f"{report.form.name}   ·   처리 {len(report.pages)}쪽   ·   검토 필요 {pending}쪽"
         if self.problems.count() or report.issues or any(page.issue for page in report.pages):
             status += "   ·   처리 기록 확인"
         self.status.setText(status)
+        return bool(sections)
 
     def page_list(self, keep: int | None = None):
         with QSignalBlocker(self.pages):

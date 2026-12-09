@@ -7,17 +7,46 @@ from tempfile import NamedTemporaryFile
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-from .recognition import SUMMARY_STATUS_HEADERS, Report, summary_table, totals
+from .recognition import SUMMARY_STATUS_HEADERS, Report, summary_sections, totals
+
+
+def write_compact_summary(sheet, report: Report) -> None:
+    sections = summary_sections(report) or [(["문항", *SUMMARY_STATUS_HEADERS], [])]
+    divider = Border(left=Side(style="medium", color="456A61"))
+    for section, (headers, rows) in enumerate(sections):
+        if section:
+            sheet.append([])
+        sheet.append(headers)
+        first_row = sheet.max_row
+        for row in rows:
+            sheet.append(row)
+        first_status = len(headers) - len(SUMMARY_STATUS_HEADERS) + 1
+        for column, header in enumerate(headers, 1):
+            cell = sheet.cell(first_row, column)
+            dimension = sheet.column_dimensions[cell.column_letter]
+            dimension.width = max(dimension.width, 36 if column == 1 else len(header) * 2 + 3)
+        for row in sheet.iter_rows(min_row=first_row, max_row=sheet.max_row, max_col=len(headers)):
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
+                    cell.alignment = Alignment(vertical="top", wrap_text=True)
+                status = cell.column >= first_status
+                if cell.row == first_row:
+                    cell.font = Font(bold=True, color="FFFFFF")
+                    cell.fill = PatternFill("solid", fgColor="3D615C" if status else "234F48")
+                elif status:
+                    cell.fill = PatternFill("solid", fgColor="EDF4F2")
+            row[first_status - 1].border = divider
+    if len(sections) == 1:
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
 
 
 def export(path: Path, report: Report) -> None:
     book = Workbook()
     compact = book.active
     compact.title = "객관식 요약"
-    headers, rows = summary_table(report)
-    compact.append(headers)
-    for row in rows:
-        compact.append(row)
+    write_compact_summary(compact, report)
     summary = book.create_sheet("객관식 집계")
     summary.append(["양식", "문항", "선택지", "건수", "유효 응답 비율", "유효 응답", "무응답", "검토 필요"])
     detail = book.create_sheet("페이지별 응답")
@@ -57,8 +86,7 @@ def export(path: Path, report: Report) -> None:
                 ])
                 summary.cell(summary.max_row, 5).number_format = "0.0%"
 
-    compact_widths = [36, *(max(12, len(heading) * 2 + 3) for heading in headers[1:])]
-    for sheet, widths in [(compact, compact_widths), (summary, (24, 30, 20, 11, 17, 12, 12, 12)),
+    for sheet, widths in [(summary, (24, 30, 20, 11, 17, 12, 12, 12)),
                           (detail, (35, 8, 27, 15, 45, 45, 45, 55)),
                           (issues, (40, 8, 75))]:
         sheet.freeze_panes = "A2"
@@ -73,14 +101,6 @@ def export(path: Path, report: Report) -> None:
                 if isinstance(cell.value, str):
                     cell.data_type = "s"
                     cell.alignment = Alignment(vertical="top", wrap_text=True)
-
-    first_status = len(headers) - len(SUMMARY_STATUS_HEADERS) + 1
-    divider = Border(left=Side(style="medium", color="456A61"))
-    for status_row in compact.iter_rows(min_col=first_status):
-        status_row[0].border = divider
-        fill = "3D615C" if status_row[0].row == 1 else "EDF4F2"
-        for cell in status_row:
-            cell.fill = PatternFill("solid", fgColor=fill)
 
     with NamedTemporaryFile(dir=path.parent, suffix=".xlsx", delete=False) as handle:
         temporary = Path(handle.name)

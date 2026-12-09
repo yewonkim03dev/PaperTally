@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import groupby
 
 import cv2
 import numpy as np
 
+from .checkboxes import checkbox_mark_mask, checkbox_outlines, ink_mask
 from .forms import Field, Form
 from .handwriting import Handwriting, HandwritingError
 from .scans import Scan, ScanIssue, camera_page, read_scan
@@ -185,22 +187,18 @@ def ink(image: np.ndarray, baseline: np.ndarray | None) -> float:
     return float(mask.mean())
 
 
-def mark_scores(image: np.ndarray, baseline: np.ndarray | None) -> tuple[float, float]:
-    height, width = image.shape
-    neighborhood = max(9, min(81, round(min(height, width) * 0.38) | 1))
-    mask = cv2.adaptiveThreshold(
-        image, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, neighborhood, 15,
-    )
+def mark_scores(image: np.ndarray, baseline: np.ndarray | None, outline: np.ndarray | None = None) -> tuple[float, float]:
+    mask = ink_mask(image, 15)
     if baseline is not None:
-        printed = cv2.adaptiveThreshold(
-            baseline, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, neighborhood, 11,
-        )
-        printed = cv2.dilate(printed, np.ones((5, 5), np.uint8))
+        printed = cv2.dilate(ink_mask(baseline, 11), np.ones((5, 5), np.uint8))
         mask[printed != 0] = 0
-
-    # Ignore the outer edges of the region, where printed grid lines often intrude.
-    inset_x, inset_y = max(1, round(width * 0.05)), max(1, round(height * 0.05))
-    interior = mask[inset_y:height - inset_y, inset_x:width - inset_x]
+    if outline is not None:
+        interior = checkbox_mark_mask(mask, outline)
+    else:
+        # Ignore the outer edges of the region, where printed grid lines often intrude.
+        height, width = mask.shape
+        inset_x, inset_y = max(1, round(width * 0.05)), max(1, round(height * 0.05))
+        interior = mask[inset_y:height - inset_y, inset_x:width - inset_x]
     _, _, components, _ = cv2.connectedComponentsWithStats(interior, connectivity=8)
     minimum_area = max(3, round(interior.size * 0.00012))
     height, width = interior.shape
@@ -219,10 +217,12 @@ def mark_scores(image: np.ndarray, baseline: np.ndarray | None) -> tuple[float, 
     return compact_area / interior.size, spanning_area / interior.size
 
 
-def choice(field: Field, image: np.ndarray, baseline: np.ndarray | None) -> Answer:
+def choice(field: Field, image: np.ndarray, baseline: np.ndarray | None,
+           outlines: list[np.ndarray | None] | None = None) -> Answer:
     scores = [
-        mark_scores(option.box.crop(image), option.box.crop(baseline) if baseline is not None else None)
-        for option in field.options
+        mark_scores(option.box.crop(image), option.box.crop(baseline) if baseline is not None else None,
+                    outlines[index] if outlines is not None else None)
+        for index, option in enumerate(field.options)
     ]
     clear = tuple(index for index, (compact, _) in enumerate(scores) if compact >= CLEAR_MARK_RATIO)
     possible = tuple(index for index, (compact, spanning) in enumerate(scores)
@@ -267,6 +267,11 @@ def process(
     report = Report(form, issues=list(issues))
     registration = Alignment(form)
     baseline = form.reference if form.blank else None
+    printed_checkboxes = [
+        checkbox_outlines([option.box.crop(form.reference) for option in item.options])
+        if item.kind != "text" else None
+        for item in form.fields
+    ]
     unavailable = "손글씨를 직접 입력하세요."
     if use_ocr and any(item.kind == "text" for item in form.fields):
         writer = writer or Handwriting()
@@ -290,7 +295,7 @@ def process(
             else:
                 image = align(original, transform, form)
                 answers = []
-                for item in form.fields:
+                for item, outlines in zip(form.fields, printed_checkboxes):
                     if stopping():
                         answers.extend(Answer(pending=True, note="작업이 중지되었습니다.")
                                        for _ in form.fields[len(answers):])
@@ -298,7 +303,7 @@ def process(
                     if item.kind == "text":
                         answers.append(text_answer(item, image, baseline, writer, unavailable, stopping))
                     else:
-                        answers.append(choice(item, image, baseline))
+                        answers.append(choice(item, image, baseline, outlines))
                 report.pages.append(PageResult(scan, answers, transform))
                 continue
         except (OSError, ValueError, RuntimeError, cv2.error) as error:
@@ -326,15 +331,18 @@ def totals(report: Report, index: int) -> tuple[list[int], int, int, int]:
     return counts, valid, blank, pending
 
 
-def summary_table(report: Report) -> tuple[list[str], list[list[str | int | None]]]:
+def summary_sections(report: Report) -> list[tuple[list[str], list[list[str | int]]]]:
     choice_fields = [
         (index, question) for index, question in enumerate(report.form.fields) if question.kind != "text"
     ]
-    labels = list(dict.fromkeys(option.name for _, question in choice_fields for option in question.options))
-    headers = ["문항", *labels, *SUMMARY_STATUS_HEADERS]
-    rows = []
-    for index, question in choice_fields:
-        counts, valid, blank, pending = totals(report, index)
-        by_label = {option.name: count for option, count in zip(question.options, counts)}
-        rows.append([question.name, *(by_label.get(label) for label in labels), valid, blank, pending])
-    return headers, rows
+    sections = []
+    for _, choices in groupby(choice_fields, key=lambda entry: frozenset(o.name for o in entry[1].options)):
+        questions = list(choices)
+        labels = [option.name for option in questions[0][1].options]
+        rows = []
+        for index, question in questions:
+            counts, valid, blank, pending = totals(report, index)
+            by_label = {option.name: count for option, count in zip(question.options, counts)}
+            rows.append([question.name, *(by_label[label] for label in labels), valid, blank, pending])
+        sections.append((["문항", *labels, *SUMMARY_STATUS_HEADERS], rows))
+    return sections
