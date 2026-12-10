@@ -1,5 +1,5 @@
 ﻿#define MyAppName "설문지 집계"
-#define MyAppVersion "0.2.5"
+#define MyAppVersion "0.2.6"
 #define MyExe "QuestionnaireTabulator.exe"
 #define MyIcon "questionnaire.ico"
 

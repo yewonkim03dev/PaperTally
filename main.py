@@ -28,6 +28,9 @@ QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit, QListWidget, QTableWidge
     background: #fff; border: 1px solid #bacdc5; border-radius: 5px; padding: 5px;
     selection-background-color: #1d6e60; selection-color: #fff;
 }
+QComboBox:disabled {
+    background: #e4eae6; border-color: #cbd5ce; color: #77897f;
+}
 QPushButton {
     background: #fff; border: 1px solid #a7c1b6; border-radius: 5px; padding: 7px 12px;
 }
