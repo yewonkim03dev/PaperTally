@@ -107,21 +107,22 @@ class PipelineTest(unittest.TestCase):
             for scan in scans:
                 self.assertGreater(read_scan(scan).size, 0)
 
-    def test_sideways_pdf_pages_match_an_upright_template(self):
+    def test_mixed_pdf_page_orientations_match_an_upright_template(self):
         reference = sample()
         yes, no = Box(120, 350, 28, 31), Box(190, 350, 28, 31)
         form = Form("양식", True, [Field("만족도", "single", [Option("예", yes), Option("아니요", no)])], reference)
         marked = reference.copy()
         mark(marked, no)
-        sideways = [Image.fromarray(cv2.rotate(marked, direction))
-                    for direction in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE)]
+        pages = [Image.fromarray(marked)]
+        pages.extend(Image.fromarray(cv2.rotate(marked, direction))
+                     for direction in (cv2.ROTATE_180, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE))
         with TemporaryDirectory() as temp:
-            path = Path(temp) / "옆으로 스캔한 설문.pdf"
-            sideways[0].save(path, save_all=True, append_images=sideways[1:])
+            path = Path(temp) / "방향이 섞인 설문.pdf"
+            pages[0].save(path, save_all=True, append_images=pages[1:])
             scans = file_scans(path)
             report = process(form, scans, [], False, lambda: False, lambda *_: None)
-            self.assertEqual(len(report.pages), 2)
-            self.assertEqual(totals(report, 0), ([0, 2], 2, 0, 0))
+            self.assertEqual(len(report.pages), 4)
+            self.assertEqual(totals(report, 0), ([0, 4], 4, 0, 0))
 
     def test_copy_labels_to_existing_and_new_questions(self):
         first = Box(120, 350, 28, 31)

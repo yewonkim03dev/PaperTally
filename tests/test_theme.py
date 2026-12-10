@@ -8,10 +8,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QLineEdit, QMainWindow, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLineEdit, QMainWindow,
+    QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from main import STYLE
@@ -22,6 +23,52 @@ from questionnaire.window import MainWindow
 
 
 class ThemeTest(unittest.TestCase):
+    def test_windows_scan_folder_picker_shows_files_and_returns_only_the_folder(self):
+        if sys.platform != "win32":
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "설문.pdf").touch()
+            (root / "사진.HEIC").touch()
+            (root / "하위 폴더").mkdir()
+            settings = QSettings(str(root / "settings.ini"), QSettings.Format.IniFormat)
+            with patch("questionnaire.window.QSettings", return_value=settings):
+                window = MainWindow(FormStore(root / "forms.sqlite3"))
+            window.folder.setText(str(root))
+            observed = set()
+            selected = []
+            poll = QTimer(interval=25)
+            timeout = QTimer(singleShot=True, interval=5000)
+
+            def inspect_contents():
+                dialog = app.activeModalWidget()
+                if not isinstance(dialog, QFileDialog):
+                    return
+                name = "treeView" if dialog.viewMode() == QFileDialog.ViewMode.Detail else "listView"
+                view = dialog.findChild(QAbstractItemView, name)
+                model, parent = view.model(), view.rootIndex()
+                observed.update(model.index(row, 0, parent).data() for row in range(model.rowCount(parent)))
+                if {"설문.pdf", "사진.HEIC", "하위 폴더"} <= observed:
+                    poll.stop()
+                    dialog.accepted.connect(lambda: selected.extend(dialog.selectedFiles()))
+                    dialog.accept()
+
+            poll.timeout.connect(inspect_contents)
+            timeout.timeout.connect(lambda: app.activeModalWidget().reject() if app.activeModalWidget() else None)
+            try:
+                poll.start()
+                timeout.start()
+                with patch("questionnaire.window.sys.platform", "win32"):
+                    window.choose_folder()
+                self.assertTrue({"설문.pdf", "사진.HEIC", "하위 폴더"} <= observed, observed)
+                self.assertEqual([Path(path) for path in selected], [root])
+                self.assertEqual(Path(window.folder.text()), root)
+            finally:
+                poll.stop()
+                timeout.stop()
+                window.close()
+
     def test_opencv_enhanced_setting_is_opt_in_and_only_editable_for_opencv(self):
         if sys.platform != "win32":
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

@@ -252,7 +252,11 @@ class MainWindow(QMainWindow):
 
     def choose_folder(self):
         starting = self.folder.text().strip()
-        chosen = QFileDialog.getExistingDirectory(self, "USB 또는 스캔 폴더 선택", starting)
+        options = QFileDialog.Option.ShowDirsOnly
+        if sys.platform == "win32":
+            # The Windows native folder picker hides files inside the selected directory.
+            options = QFileDialog.Option.DontUseNativeDialog
+        chosen = QFileDialog.getExistingDirectory(self, "USB 또는 스캔 폴더 선택", starting, options=options)
         if chosen:
             self.folder.setText(chosen)
 
