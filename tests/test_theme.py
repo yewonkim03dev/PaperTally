@@ -62,8 +62,9 @@ class ThemeTest(unittest.TestCase):
                 with patch("questionnaire.window.sys.platform", "win32"):
                     window.choose_folder()
                 self.assertTrue({"설문.pdf", "사진.HEIC", "하위 폴더"} <= observed, observed)
-                self.assertEqual([Path(path) for path in selected], [root])
-                self.assertEqual(Path(window.folder.text()), root)
+                self.assertEqual(len(selected), 1)
+                self.assertTrue(root.samefile(selected[0]))
+                self.assertTrue(root.samefile(window.folder.text()))
             finally:
                 poll.stop()
                 timeout.stop()
