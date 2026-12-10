@@ -3,6 +3,9 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import cv2
 import numpy as np
@@ -14,6 +17,34 @@ MODEL = "qwen3-vl:4b-instruct"
 
 class HandwritingError(ValueError):
     pass
+
+
+def read_server_config(path: Path) -> dict:
+    try:
+        config = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise HandwritingError(f"Ollama 설정 파일을 읽을 수 없습니다. {path}") from error
+    if not isinstance(config, dict) or type(config.get("disable_ollama_cloud", False)) is not bool:
+        raise HandwritingError(f"Ollama 설정 파일 형식을 확인하세요. {path}")
+    return config
+
+
+def save_local_only(path: Path, enabled: bool) -> None:
+    config = read_server_config(path)
+    config["disable_ollama_cloud"] = enabled
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(config, output, ensure_ascii=False, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class Handwriting:
@@ -50,6 +81,48 @@ class Handwriting:
         models = self.request("/api/tags").get("models", [])
         if not any(isinstance(model, dict) and model.get("name") == MODEL for model in models):
             raise HandwritingError(f"로컬 모델을 설치하세요. ollama pull {MODEL}")
+
+    def download(self, stopping, progress) -> bool:
+        if stopping():
+            return False
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        try:
+            connection.connect()
+            connection.sock.settimeout(15)
+            connection.request("POST", "/api/pull", json.dumps({"model": MODEL, "stream": True}),
+                               {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            if response.status != 200:
+                raise HandwritingError(f"Ollama 모델 다운로드를 시작할 수 없습니다 ({response.status}).")
+            while not stopping():
+                line = response.readline(65536)
+                if not line:
+                    break
+                if not line.strip():
+                    continue
+                update = json.loads(line)
+                if not isinstance(update, dict):
+                    raise HandwritingError("모델 다운로드 응답 형식을 확인할 수 없습니다.")
+                if update.get("error"):
+                    raise HandwritingError(f"모델 다운로드 실패 · {update['error']}")
+                status = str(update.get("status", "다운로드 중"))
+                total, completed = update.get("total", 0), update.get("completed", 0)
+                if isinstance(total, int) and total > 0 and isinstance(completed, int):
+                    progress(f"{status} · {completed // 1048576} / {total // 1048576} MB",
+                             min(1000, max(0, round(1000 * completed / total))), 1000)
+                else:
+                    progress(status, 0, 0)
+                if status == "success":
+                    return True
+            if stopping():
+                return False
+            raise HandwritingError("모델 다운로드가 완료되기 전에 연결이 끝났습니다. 다시 다운로드하세요.")
+        except TimeoutError as error:
+            raise HandwritingError("모델 다운로드 응답이 지연되었습니다. 연결을 확인하고 다시 시도하세요.") from error
+        except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError) as error:
+            raise HandwritingError("Ollama 실행 상태와 인터넷 연결을 확인하고 다시 다운로드하세요.") from error
+        finally:
+            connection.close()
 
     def chat(self, system: str, user: dict, key: str) -> str:
         result = self.request("/api/chat", {

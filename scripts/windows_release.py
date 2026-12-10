@@ -9,7 +9,6 @@ import subprocess
 from pathlib import Path
 
 
-INSTALLER = Path("release/QuestionnaireTabulatorSetup-x64.exe")
 INNO_SCRIPT = Path("installer/QuestionnaireTabulator.iss")
 
 
@@ -21,14 +20,19 @@ def release_tag() -> str:
     return f"v{version.group(1)}"
 
 
-def installer_digest() -> str:
-    with INSTALLER.open("rb") as binary:
+def installer_path(tag: str | None = None) -> Path:
+    version = (tag or release_tag()).removeprefix("v")
+    return Path("release") / f"PaperTallySetup-{version}-x64.exe"
+
+
+def installer_digest(installer: Path) -> str:
+    with installer.open("rb") as binary:
         header = binary.read(64)
         if len(header) != 64 or not header.startswith(b"MZ"):
-            raise ValueError(f"{INSTALLER} is not a Windows executable.")
+            raise ValueError(f"{installer} is not a Windows executable.")
         binary.seek(int.from_bytes(header[60:64], "little"))
         if binary.read(4) != b"PE\0\0":
-            raise ValueError(f"{INSTALLER} has an invalid PE header.")
+            raise ValueError(f"{installer} has an invalid PE header.")
         binary.seek(0)
         return hashlib.file_digest(binary, "sha256").hexdigest()
 
@@ -68,7 +72,7 @@ def check_release(tag: str, sha: str, tagged: str | None, release: dict | None) 
             raise ValueError(f"{tag} is reserved by a different draft release.")
         return
     uploaded = any(
-        asset["name"] == INSTALLER.name and asset["state"] == "uploaded" for asset in release["assets"]
+        asset["name"] == installer_path(tag).name and asset["state"] == "uploaded" for asset in release["assets"]
     )
     if tagged != sha or not uploaded:
         raise ValueError(f"{tag} is already published without a matching commit and installer.")
@@ -79,20 +83,21 @@ def draft_marker(sha: str) -> str:
 
 
 def publish(repository: str, tag: str, sha: str, release: dict | None) -> None:
+    installer = installer_path(tag)
     command = ["gh", "release"]
     repo = ["--repo", repository]
     if release is None:
         subprocess.run([
-            *command, "create", tag, str(INSTALLER), *repo,
-            "--target", sha, "--title", f"설문지 집계 {tag}", "--generate-notes",
+            *command, "create", tag, str(installer), *repo,
+            "--target", sha, "--title", f"PaperTally {tag}", "--generate-notes",
             "--notes", draft_marker(sha), "--latest",
         ], check=True)
     elif release["draft"]:
-        asset = next((asset for asset in release["assets"] if asset["name"] == INSTALLER.name), None)
+        asset = next((asset for asset in release["assets"] if asset["name"] == installer.name), None)
         if asset is None or asset["state"] != "uploaded":
             replace_incomplete_upload = ["--clobber"] if asset is not None else []
             subprocess.run([
-                *command, "upload", tag, str(INSTALLER), *repo, *replace_incomplete_upload,
+                *command, "upload", tag, str(installer), *repo, *replace_incomplete_upload,
             ], check=True)
         subprocess.run([
             *command, "edit", tag, *repo, "--target", sha, "--draft=false", "--latest",
@@ -104,7 +109,11 @@ def publish(repository: str, tag: str, sha: str, release: dict | None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--installer-path", action="store_true")
     args = parser.parse_args()
+    if args.installer_path:
+        print(installer_path().as_posix())
+        return
     repository = os.environ["GITHUB_REPOSITORY"]
     sha = os.environ["GITHUB_SHA"]
     checked_out = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -113,10 +122,11 @@ def main() -> None:
 
     try:
         tag = release_tag()
-        digest = installer_digest()
+        installer = installer_path(tag)
+        digest = installer_digest(installer)
         release = existing_release(repository, tag)
         check_release(tag, sha, tag_commit(repository, tag), release)
-        print(f"Validated {INSTALLER.name} for {tag} at {sha}. SHA-256: {digest}", flush=True)
+        print(f"Validated {installer.name} for {tag} at {sha}. SHA-256: {digest}", flush=True)
         if args.publish:
             publish(repository, tag, sha, release)
             url = f"https://github.com/{repository}/releases/tag/{tag}"

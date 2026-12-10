@@ -1,5 +1,5 @@
 ﻿#define MyAppName "설문지 집계"
-#define MyAppVersion "0.2.4"
+#define MyAppVersion "0.2.5"
 #define MyExe "QuestionnaireTabulator.exe"
 #define MyIcon "questionnaire.ico"
 
@@ -11,7 +11,7 @@ DefaultDirName={localappdata}\Programs\QuestionnaireTabulator
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\release
-OutputBaseFilename=QuestionnaireTabulatorSetup-x64
+OutputBaseFilename=PaperTallySetup-{#MyAppVersion}-x64
 SetupIconFile=..\assets\{#MyIcon}
 Compression=lzma2
 SolidCompression=yes

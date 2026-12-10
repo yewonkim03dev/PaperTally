@@ -18,9 +18,12 @@ if not exist ".venv-build\Scripts\python.exe" (
     --icon "assets\questionnaire.ico" --add-data "assets:assets" main.py || goto :failed
 if not exist "release" mkdir "release"
 "%INNO_SETUP_ISCC%" "installer\QuestionnaireTabulator.iss" || goto :failed
-if not exist "release\QuestionnaireTabulatorSetup-x64.exe" goto :failed
+set "PAPERTALLY_INSTALLER="
+for /f "delims=" %%I in ('.venv-build\Scripts\python.exe scripts\windows_release.py --installer-path') do set "PAPERTALLY_INSTALLER=%%I"
+if not defined PAPERTALLY_INSTALLER goto :failed
+if not exist "%PAPERTALLY_INSTALLER%" goto :failed
 echo Windows app: dist\QuestionnaireTabulator\QuestionnaireTabulator.exe
-echo Windows installer: release\QuestionnaireTabulatorSetup-x64.exe
+echo Windows installer: %PAPERTALLY_INSTALLER%
 popd
 exit /b 0
 

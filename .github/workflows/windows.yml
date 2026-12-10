@@ -13,6 +13,8 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 20
+    outputs:
+      installer_name: ${{ steps.installer.outputs.name }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -39,6 +41,15 @@ jobs:
       - name: Build Windows app and Inno Setup installer
         shell: cmd
         run: scripts\build_windows.bat
+      - name: Read the versioned installer filename
+        id: installer
+        shell: pwsh
+        run: |
+          $installer = & .\.venv-build\Scripts\python.exe scripts\windows_release.py --installer-path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_ENV -Value "PAPERTALLY_INSTALLER=$installer"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "path=$installer"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "name=$([IO.Path]::GetFileName($installer))"
       - name: Verify scan and template editing
         shell: cmd
         run: .venv-build\Scripts\python.exe -m unittest discover -s tests -v
@@ -63,7 +74,7 @@ jobs:
 
           $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', '/TASKS=desktopicon',
             "/DIR=`"$installDir`"", "/LOG=`"$log`"")
-          $setup = Start-Process -FilePath 'release\QuestionnaireTabulatorSetup-x64.exe' -ArgumentList $arguments -Wait -PassThru
+          $setup = Start-Process -FilePath $env:PAPERTALLY_INSTALLER -ArgumentList $arguments -Wait -PassThru
           if ($setup.ExitCode -ne 0) {
             if (Test-Path $log) { Get-Content $log -Tail 40 }
             exit $setup.ExitCode
@@ -94,14 +105,14 @@ jobs:
           if ((Get-FileHash -LiteralPath $iconPath).Hash -ne (Get-FileHash -LiteralPath 'assets\questionnaire.ico').Hash) {
             throw 'The desktop shortcut icon file does not match the app icon.'
           }
-          .\.venv-build\Scripts\python.exe scripts\verify_windows_icons.py $actualPath 'release\QuestionnaireTabulatorSetup-x64.exe'
+          .\.venv-build\Scripts\python.exe scripts\verify_windows_icons.py $actualPath $env:PAPERTALLY_INSTALLER
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:QT_QPA_PLATFORM = 'offscreen'
           $app = Start-Process -FilePath $actualPath -ArgumentList '--smoke-test' -Wait -PassThru
           if ($app.ExitCode -ne 0) { exit $app.ExitCode }
       - uses: actions/upload-artifact@v7
         with:
-          path: release/QuestionnaireTabulatorSetup-x64.exe
+          path: ${{ steps.installer.outputs.path }}
           archive: false
           if-no-files-found: error
 
@@ -127,7 +138,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: QuestionnaireTabulatorSetup-x64.exe
+          name: ${{ needs.build.outputs.installer_name }}
           path: release
       - name: Validate the release version and installer
         env:

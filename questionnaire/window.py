@@ -7,16 +7,18 @@ from sqlite3 import Error as DatabaseError
 from tempfile import TemporaryDirectory
 
 from PIL import UnidentifiedImageError
-from PySide6.QtCore import QSettings, QThread, Qt, Signal
+from PySide6.QtCore import QSettings, QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLineEdit, QMainWindow,
-    QMenu, QMessageBox, QProgressBar, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QMenu, QMessageBox, QProgressBar, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .camera import CameraPane
 from .engines import ENGINE_CHOICES, ENGINE_NAMES, HYBRID, MODEL_FILES, OPENCV, EngineConfig
 from .form_transfer import FORM_SUFFIX, export_form, read_form
 from .forms import Field, Form, FormStore
+from .handwriting import MODEL, Handwriting, HandwritingError, read_server_config, save_local_only
 from .model_download import MODEL_DOWNLOADS, download_model
 from .recognition import Report, process
 from .review import Review
@@ -78,6 +80,123 @@ class DownloadProgress(QDialog):
         return super().exec()
 
 
+class OllamaSettings(QDialog):
+    def __init__(self, settings: QSettings, parent):
+        super().__init__(parent)
+        self.settings = settings
+        self.task: BatchTask | None = None
+        self.closing = False
+        self.cloud_changed = False
+        self.config_path = Path.home() / ".ollama" / "server.json"
+        self.setWindowTitle("Ollama 로컬 설정")
+        self.port = QSpinBox()
+        self.port.setRange(1, 65535)
+        self.port.setValue(settings.value("ollama_port", 11434, int))
+        self.cloud = QCheckBox("Ollama 클라우드 기능 끄기")
+        self.cloud.setToolTip(str(self.config_path))
+        self.status = label("로컬 Ollama를 실행한 뒤 연결을 확인하거나 모델을 다운로드하세요.", "muted")
+        self.original_cloud = False
+        try:
+            self.original_cloud = read_server_config(self.config_path).get("disable_ollama_cloud", False)
+        except HandwritingError as error:
+            self.status.setText(str(error))
+            self.cloud.setEnabled(False)
+        self.cloud.setChecked(self.original_cloud)
+        self.check = QPushButton("연결·모델 확인")
+        self.check.clicked.connect(lambda: self.start_task(False))
+        self.download = action("OCR 모델 다운로드")
+        self.download.clicked.connect(lambda: self.start_task(True))
+        install = QPushButton("Ollama 설치 페이지")
+        platform = "mac" if sys.platform == "darwin" else "windows"
+        install.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"https://ollama.com/download/{platform}")))
+        row = QHBoxLayout()
+        row.addWidget(self.check)
+        row.addWidget(self.download)
+        row.addWidget(install)
+        self.progress = QProgressBar()
+        self.progress.hide()
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setText("저장")
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("닫기")
+        self.buttons.accepted.connect(self.save_settings)
+        self.buttons.rejected.connect(self.reject)
+        body = QVBoxLayout(self)
+        body.addWidget(label("한글 손글씨 OCR 및 문장 교정", "heading"))
+        form = QFormLayout()
+        form.addRow("로컬 주소", label("127.0.0.1"))
+        form.addRow("포트", self.port)
+        form.addRow("OCR 모델", label(MODEL))
+        body.addLayout(form)
+        body.addWidget(self.cloud)
+        body.addWidget(label("클라우드 설정을 변경하면 Ollama를 종료하고 다시 실행해야 적용됩니다.", "muted"))
+        body.addWidget(label("모델 다운로드에는 인터넷 연결과 약 3.3GB의 저장 공간이 필요합니다.", "muted"))
+        body.addLayout(row)
+        body.addWidget(self.progress)
+        body.addWidget(self.status)
+        body.addWidget(self.buttons)
+        self.resize(560, self.sizeHint().height())
+
+    def start_task(self, downloading: bool):
+        if self.task is not None:
+            return
+        client = Handwriting(self.port.value())
+        operation = client.download if downloading else lambda stopping, progress: client.check_model()
+        task = BatchTask(operation, self)
+        self.task = task
+        task.progress.connect(self.show_progress)
+        task.finished.connect(lambda: self.finish_task(downloading))
+        for widget in (self.port, self.check, self.download, self.buttons.button(QDialogButtonBox.StandardButton.Save)):
+            widget.setEnabled(False)
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        self.status.setText("OCR 모델을 다운로드하는 중입니다." if downloading else "로컬 Ollama와 모델을 확인하는 중입니다.")
+        task.start()
+
+    def show_progress(self, message: str, completed: int, total: int):
+        self.progress.setRange(0, total)
+        self.progress.setValue(completed)
+        self.status.setText(message)
+
+    def finish_task(self, downloading: bool):
+        task, self.task = self.task, None
+        if self.closing:
+            task.deleteLater()
+            super().reject()
+            return
+        self.progress.hide()
+        for widget in (self.port, self.check, self.download, self.buttons.button(QDialogButtonBox.StandardButton.Save)):
+            widget.setEnabled(True)
+        if task.error:
+            self.status.setText(task.error)
+        elif downloading:
+            self.status.setText("OCR 모델 다운로드를 완료했습니다. 설정을 저장하면 손글씨 판독에 사용할 수 있습니다.")
+        else:
+            self.status.setText("연결됐습니다. 손글씨 OCR 및 문장 교정 모델이 준비되어 있습니다.")
+        task.deleteLater()
+
+    def save_settings(self):
+        if self.task is not None:
+            return
+        self.cloud_changed = self.cloud.isEnabled() and self.cloud.isChecked() != self.original_cloud
+        try:
+            if self.cloud_changed:
+                save_local_only(self.config_path, self.cloud.isChecked())
+        except (OSError, HandwritingError) as error:
+            QMessageBox.warning(self, "Ollama 설정 저장", str(error))
+            return
+        self.settings.setValue("ollama_port", self.port.value())
+        self.accept()
+
+    def reject(self):
+        if self.task is None:
+            super().reject()
+            return
+        self.closing = True
+        self.task.requestInterruption()
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setEnabled(False)
+        self.status.setText("진행 중인 작업을 중지하는 중입니다.")
+
+
 class MainWindow(QMainWindow):
     def __init__(self, store: FormStore):
         super().__init__()
@@ -107,7 +226,7 @@ class MainWindow(QMainWindow):
         self.engine_settings.clicked.connect(self.configure_engine)
         self.ocr = QCheckBox("한글 손글씨 OCR 및 문장 교정")
         self.ocr.setChecked(True)
-        self.ocr.setToolTip("로컬 Ollama와 qwen3-vl:4b-instruct 모델을 사용합니다.")
+        self.ocr.setToolTip("로컬 Ollama와 qwen3-vl:4b-instruct 모델을 사용합니다. 판독 설정에서 Ollama를 설정할 수 있습니다.")
         forms_row = QHBoxLayout()
         forms_row.addWidget(label("설문 양식", "section"))
         forms_row.addWidget(self.forms, 1)
@@ -336,6 +455,9 @@ class MainWindow(QMainWindow):
         options.addRow("추가 모델 폴더", folder_row)
         options.addRow(label("SmallOMRNet은 omr_model.onnx, YOLO12n은 checkbox_yolo12n.onnx 파일을 사용합니다.", "muted"))
         options.addRow(compare)
+        ollama = QPushButton("Ollama 로컬 설정…")
+        ollama.clicked.connect(self.configure_ollama)
+        options.addRow("손글씨 OCR", ollama)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setText("저장")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
@@ -351,6 +473,14 @@ class MainWindow(QMainWindow):
         self.settings.setValue("compare_engines", compare.isChecked())
         self.settings.setValue("opencv_enhanced", enhanced.isChecked())
         self.settings.setValue("model_folder", folder.text().strip())
+
+    def configure_ollama(self):
+        dialog = OllamaSettings(self.settings, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.task_label.setText("Ollama 설정을 저장했습니다." + (
+                " 클라우드 설정을 적용하려면 Ollama를 종료한 뒤 다시 실행하세요." if dialog.cloud_changed else ""
+            ))
+        dialog.deleteLater()
 
     def create_form_from_file(self):
         suffixes = " ".join(f"*{ext}" for ext in sorted(SUFFIXES))
@@ -481,6 +611,7 @@ class MainWindow(QMainWindow):
         folder = Path(self.folder.text().strip().strip('"')).expanduser()
         use_ocr = self.ocr.isChecked()
         config = self.engine_config()
+        writer = Handwriting(self.settings.value("ollama_port", 11434, int))
 
         def run(stopping, progress):
             scans, issues = folder_scans(folder, stopping)
@@ -488,7 +619,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("폴더에 지원되는 스캔 파일이 없습니다.")
             if stopping():
                 return Report(form, issues=issues, cancelled=True)
-            return process(form, scans, issues, use_ocr, stopping, progress, engine_config=config)
+            return process(form, scans, issues, use_ocr, stopping, progress, writer=writer, engine_config=config)
 
         self.settings.setValue("last_folder", str(folder))
         self.start_task(run, "USB에서 스캔 파일을 찾고 있습니다.")
@@ -502,7 +633,9 @@ class MainWindow(QMainWindow):
         self.camera.stop_camera()
         scans, use_ocr = list(self.camera.scans), self.ocr.isChecked()
         config = self.engine_config()
-        self.start_task(lambda stopping, progress: process(form, scans, [], use_ocr, stopping, progress, engine_config=config),
+        writer = Handwriting(self.settings.value("ollama_port", 11434, int))
+        self.start_task(lambda stopping, progress: process(form, scans, [], use_ocr, stopping, progress,
+                                                         writer=writer, engine_config=config),
                         "촬영한 설문지를 처리하고 있습니다.")
 
     def start_task(self, operation, status):

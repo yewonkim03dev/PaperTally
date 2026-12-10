@@ -1,10 +1,10 @@
-# 설문지 집계
+# PaperTally · 설문지 집계
 
 USB 스캔본이나 웹캠 사진을 Windows에서 집계하는 데스크톱 앱입니다. 양식과 기준 이미지는 사용자 PC의 로컬 SQLite에 저장됩니다.
 
 ## Windows에서 실행
 
-[SurveyFlow 릴리즈](https://github.com/yewonkim03dev/SurveyFlow/releases)의 **QuestionnaireTabulatorSetup-x64.exe**를 받아 실행하세요. 설치 중 **바탕화면에 바로가기 만들기**를 선택할 수 있습니다. 설치 후 시작 메뉴에서 **설문지 집계**를 열 수 있습니다.
+[PaperTally 릴리즈](https://github.com/yewonkim03dev/PaperTally/releases)의 **PaperTallySetup-<버전>-x64.exe**를 받아 실행하세요. v0.2.5의 설치 파일명은 **PaperTallySetup-0.2.5-x64.exe**입니다. 설치 중 **바탕화면에 바로가기 만들기**를 선택할 수 있습니다. 설치 후 시작 메뉴에서 **설문지 집계**를 열 수 있습니다.
 
 ### 양식 등록
 
@@ -62,13 +62,18 @@ USB 스캔본이나 웹캠 사진을 Windows에서 집계하는 데스크톱 앱
 
 ### 한글 손글씨 OCR 및 문장 교정
 
-Windows PC에 [Ollama](https://ollama.com/download/windows)를 설치하고 실행한 다음, PowerShell에서 로컬 모델을 내려받습니다. 모델 다운로드에는 인터넷 연결과 약 3.3GB의 저장 공간이 필요합니다. 내려받은 모델로 판독할 때는 앱이 해당 PC의 `127.0.0.1:11434`에만 연결합니다.
+1. [Ollama](https://ollama.com/download/windows)를 설치하고 실행합니다. 앱의 **판독 설정 → Ollama 로컬 설정… → Ollama 설치 페이지**에서도 설치 페이지를 열 수 있습니다.
+2. **연결·모델 확인**으로 실행 상태를 확인합니다. 로컬 주소는 `127.0.0.1`이며, 기본 포트는 `11434`입니다. 다른 포트를 쓰면 이 화면에서 변경하고 저장합니다.
+3. **OCR 모델 다운로드**를 누르면 `qwen3-vl:4b-instruct`를 내려받습니다. 다운로드 진행 상태가 표시되며, 닫기를 누르면 중지할 수 있습니다. 모델 다운로드에는 인터넷 연결과 약 3.3GB의 저장 공간이 필요합니다.
+4. **Ollama 클라우드 기능 끄기**를 변경하고 저장하면 사용자 계정의 `~/.ollama/server.json`에 설정을 반영합니다. Windows에서는 `%USERPROFILE%\.ollama\server.json`입니다. 설정을 적용하려면 Ollama를 종료하고 다시 실행하세요. [Ollama 로컬 설정 안내](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
+
+다운로드된 모델은 로컬 Ollama에 저장됩니다. 이후 손글씨 판독과 문장 교정에는 해당 PC의 로컬 주소와 저장한 포트를 사용합니다. 명령줄에서 같은 모델을 준비하려면 다음 명령을 사용할 수 있습니다.
 
 ```powershell
 ollama pull qwen3-vl:4b-instruct
 ```
 
-클라우드 기능을 꺼야 하는 PC에서는 [Ollama 로컬 설정](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)을 적용한 뒤 Ollama를 다시 시작하세요. 오프라인 PC에 모델을 준비할 때는 연결된 PC에서 내려받은 Ollama 모델 디렉터리를 옮기고, 대상 PC의 `OLLAMA_MODELS`를 해당 디렉터리로 설정합니다.
+오프라인 PC에 모델을 준비할 때는 연결된 PC에서 내려받은 Ollama 모델 디렉터리를 옮기고, 대상 PC의 `OLLAMA_MODELS`를 해당 디렉터리로 설정합니다.
 
 OCR 원문과 교정 제안은 각각 보입니다. **교정 제안으로 채우기**를 누르거나 답변을 직접 입력한 다음 **이 응답 확정**을 누르세요. Ollama가 준비되지 않았으면 객관식 집계를 계속하고 손글씨 응답은 직접 입력할 수 있습니다. 손글씨 판독과 교정은 글자나 의미를 잘못 추정할 수 있어 확정 전에 이미지를 함께 확인하세요.
 
@@ -80,7 +85,7 @@ Python 3.12 x64를 사용합니다. Windows에서는 `python -m venv .venv` 실�
 scripts\build_windows.bat
 ```
 
-설치 파일은 `release\QuestionnaireTabulatorSetup-x64.exe`입니다. 로컬 테스트는 `python -m unittest discover -s tests -v`로 실행합니다.
+설치 파일은 `release\PaperTallySetup-<버전>-x64.exe`입니다. 버전은 설치 스크립트의 `MyAppVersion`에서 가져옵니다. 로컬 테스트는 `python -m unittest discover -s tests -v`로 실행합니다.
 
 ## Windows 배포
 
@@ -91,7 +96,7 @@ git commit --allow-empty -m "[new_version_distribution] Windows 배포"
 git push origin main
 ```
 
-GitHub Actions가 Windows 설치 파일을 빌드하고, 설치 후 실행 검증을 통과하면 [GitHub Releases](https://github.com/yewonkim03dev/SurveyFlow/releases)에 `QuestionnaireTabulatorSetup-x64.exe`를 올립니다. 릴리스 태그는 [설치 스크립트](installer/QuestionnaireTabulator.iss)의 `MyAppVersion`에서 가져옵니다. 다음 버전을 배포할 때는 이 값을 올려 커밋하세요.
+GitHub Actions가 Windows 설치 파일을 빌드하고, 설치 후 실행 검증을 통과하면 [PaperTally GitHub Releases](https://github.com/yewonkim03dev/PaperTally/releases)에 `PaperTallySetup-<버전>-x64.exe`를 올립니다. 릴리스 태그와 설치 파일명의 버전은 [설치 스크립트](installer/QuestionnaireTabulator.iss)의 `MyAppVersion`에서 가져옵니다. 다음 버전을 배포할 때는 이 값을 올려 커밋하세요.
 
 `[distribution_test]`가 들어간 커밋은 빌드, 설치 실행 검증, 배포할 파일과 버전 확인까지 실행합니다. 일반 푸시는 Windows 빌드와 Actions 산출물 업로드까지 실행합니다.
 
